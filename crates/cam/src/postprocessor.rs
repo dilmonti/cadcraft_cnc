@@ -2,8 +2,8 @@ use crate::tool::Tool;
 
 #[derive(Debug, Clone)]
 pub enum Move {
-    Rapid { x: f64, y: f64, z: f64 },   // G00
-    Linear { x: f64, y: f64, z: f64 },  // G01
+    Rapid { x: f64, y: f64, z: f64 },  // G00
+    Linear { x: f64, y: f64, z: f64 }, // G01
 }
 
 pub fn generate_gcode(tool: &Tool, moves: &[Move], safe_z: f64) -> String {
@@ -23,10 +23,7 @@ pub fn generate_gcode(tool: &Tool, moves: &[Move], safe_z: f64) -> String {
                 out.push_str(&format!("G00 X{:.3} Y{:.3} Z{:.3}\n", x, y, z));
             }
             Move::Linear { x, y, z } => {
-                out.push_str(&format!(
-                    "G01 X{:.3} Y{:.3} Z{:.3} F{:.1}\n",
-                    x, y, z, tool.feed_rate
-                ));
+                out.push_str(&format!("G01 X{:.3} Y{:.3} Z{:.3} F{:.1}\n", x, y, z, tool.feed_rate));
             }
         }
     }

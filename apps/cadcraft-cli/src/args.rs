@@ -87,6 +87,26 @@ pub(crate) enum Command {
     Gcode(GcodeArgs),
 }
 
+/// Generate G-code using cadcraft-cam
+#[derive(Args)]
+pub(crate) struct GcodeArgs {
+    /// Output .nc file (prints to stdout if omitted)
+    #[arg(short, long)]
+    pub(crate) output: Option<PathBuf>,
+    /// Tool diameter in mm
+    #[arg(long, default_value_t = 6.0)]
+    pub(crate) tool_diameter: f64,
+    /// Spindle speed in RPM
+    #[arg(long, default_value_t = 12000)]
+    pub(crate) rpm: u32,
+    /// Feed rate in mm/min
+    #[arg(long, default_value_t = 800.0)]
+    pub(crate) feed: f64,
+    /// Safe Z height in mm
+    #[arg(long, default_value_t = 5.0)]
+    pub(crate) safe_z: f64,
+}
+
 /// Print a drawing's summary as JSON
 #[derive(Args)]
 pub(crate) struct InfoArgs {
@@ -1105,24 +1125,4 @@ mod tests {
         let text = parse_with(cmd(), &args(&["sample", "--fontalt", "x"])).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(text.contains("--fontalt"), "{text}");
     }
-}
-
-/// Generate G-code using cadcraft-cam
-#[derive(Args)]
-pub(crate) struct GcodeArgs {
-    /// Output .nc file (prints to stdout if omitted)
-    #[arg(short, long)]
-    pub(crate) output: Option<PathBuf>,
-    /// Tool diameter in mm
-    #[arg(long, default_value_t = 6.0)]
-    pub(crate) tool_diameter: f64,
-    /// Spindle speed in RPM
-    #[arg(long, default_value_t = 12000)]
-    pub(crate) rpm: u32,
-    /// Feed rate in mm/min
-    #[arg(long, default_value_t = 800.0)]
-    pub(crate) feed: f64,
-    /// Safe Z height in mm
-    #[arg(long, default_value_t = 5.0)]
-    pub(crate) safe_z: f64,
 }

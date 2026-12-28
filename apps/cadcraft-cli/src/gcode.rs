@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cadcraft_cam::postprocessor::{generate_gcode, Move};
+use cadcraft_cam::postprocessor::{Move, generate_gcode};
 use cadcraft_cam::tool::Tool;
 
 use crate::args::GcodeArgs;
@@ -29,7 +29,7 @@ pub(crate) fn run(args: &GcodeArgs) -> Result<(), CliError> {
     let gcode = generate_gcode(&tool, &moves, args.safe_z);
 
     if let Some(output) = &args.output {
-        std::fs::write(Path::new(output), &gcode).map_err(|e| CliError::Io(e))?;
+        std::fs::write(Path::new(output), &gcode).map_err(CliError::Io)?;
         println!("G-Code guardado en {}", output.display());
     } else {
         print!("{gcode}");
