@@ -38,7 +38,7 @@ pub use extents::{
 };
 pub use format::Format;
 pub use gdt::*;
-pub use header::{HVal, Header};
+pub use header::{HVal, Header, units_per_mm};
 pub use names::{Named, NamedList, NamedMap};
 pub use ole::{
     bitmap_file as ole_bitmap_file, compound_file as ole_compound_file, dib_fits, dib_of_rgba, emf_bytes as ole_emf_bytes,

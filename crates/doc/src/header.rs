@@ -48,6 +48,39 @@ impl HVal {
     }
 }
 
+/// How many of the `$INSUNITS` unit `code` make a millimetre; `None` for 0 (no units) and codes
+/// that name no unit.
+pub fn units_per_mm(code: i64) -> Option<f64> {
+    Some(match code {
+        1 => 1.0 / 25.4,
+        2 => 1.0 / 304.8,
+        3 => 1.0 / 1_609_344.0,
+        4 => 1.0,
+        5 => 0.1,
+        6 => 0.001,
+        7 => 1e-6,
+        8 => 39_370.078_74,
+        9 => 39.370_078_74,
+        10 => 1.0 / 914.4,
+        11 => 1e7,
+        12 => 1e6,
+        13 => 1e3,
+        14 => 0.01,
+        15 => 1e-4,
+        16 => 1e-5,
+        17 => 1e-12,
+        18 => 1.0 / 1.495_978_707e14,
+        19 => 1.0 / 9.460_730_472_580_8e18,
+        20 => std::f64::consts::PI / (648_000.0 * 1.495_978_707e14),
+        // US survey units: a survey foot is 1200/3937 m.
+        21 => 3937.0 / 1_200_000.0,
+        22 => 3937.0 / 100_000.0,
+        23 => 3937.0 / 3_600_000.0,
+        24 => 3937.0 / 6_336_000_000.0,
+        _ => return None,
+    })
+}
+
 /// Header variables keyed by name without the `$` (e.g. `LTSCALE`), uppercase.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Header {
