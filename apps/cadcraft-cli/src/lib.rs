@@ -17,6 +17,7 @@ mod mcp;
 mod output;
 mod perf;
 mod roundtrip;
+mod gcode;
 mod run;
 mod sample;
 mod template;
@@ -131,7 +132,7 @@ where
         Command::Run(a) => a.settings.apply(),
         Command::Mcp(a) => a.settings.apply(),
         Command::Sample(a) => a.settings.apply(),
-        Command::Info(_) | Command::Commands(_) | Command::Perf(_) | Command::Roundtrip(_) => {}
+        Command::Info(_) | Command::Commands(_) | Command::Perf(_) | Command::Roundtrip(_) | Command::Gcode(_) => {}
     }
     let mut io = Streams::new(out, err);
     let result = match &cli.command {
@@ -143,6 +144,7 @@ where
         Command::Perf(a) => perf(a.target.as_ref(), &mut io),
         Command::Sample(a) => sample(a, &mut io),
         Command::Roundtrip(a) => roundtrip(a, &mut io),
+        Command::Gcode(a) => gcode::run(a),
     };
     let mut code = 0;
     if let Err(e) = result {

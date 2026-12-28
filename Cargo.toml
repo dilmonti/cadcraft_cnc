@@ -24,6 +24,7 @@ craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "85856141f
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 cadcraft-color = { path = "crates/color" }
 cadcraft-doc = { path = "crates/doc" }
+cadcraft-cam = { path = "crates/cam" }
 cadcraft-constraints = { path = "crates/constraints" }
 cadcraft-fonts = { path = "crates/fonts" }
 cadcraft-render = { path = "crates/render" }
