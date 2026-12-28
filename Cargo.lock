@@ -797,9 +797,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadcraft-cam"
+version = "0.1.0"
+
+[[package]]
 name = "cadcraft-cli"
 version = "0.22.1"
 dependencies = [
+ "cadcraft-cam",
  "cadcraft-constraints",
  "cadcraft-engine",
  "cadcraft-io",
