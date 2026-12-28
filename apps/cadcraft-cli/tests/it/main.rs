@@ -4,6 +4,7 @@ mod dash_limit_note;
 mod drafting_spacing;
 mod dxf_lost_note;
 mod empty_model_layouts;
+mod gcode;
 mod help;
 mod lisp_script;
 // DWG output needs craft-dwg's bridge.

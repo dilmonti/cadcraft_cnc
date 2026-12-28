@@ -1,9 +1,11 @@
 [package]
 name = "cadcraft-cam"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
 
 [dependencies]
+cadcraft-doc = { workspace = true }
+cadcraft-geom = { workspace = true }
 
 [lints]
 workspace = true

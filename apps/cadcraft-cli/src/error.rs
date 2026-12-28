@@ -1,3 +1,4 @@
+use crate::gcode::GcodeError;
 use crate::output::OutputError;
 use crate::perf::PerfError;
 use crate::roundtrip::RoundtripError;
@@ -18,6 +19,8 @@ pub(crate) enum CliError {
     Run(#[from] RunError),
     #[error(transparent)]
     Output(#[from] OutputError),
+    #[error(transparent)]
+    Gcode(#[from] GcodeError),
     #[error(transparent)]
     Perf(#[from] PerfError),
     #[error(transparent)]

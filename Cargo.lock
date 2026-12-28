@@ -799,6 +799,10 @@ dependencies = [
 [[package]]
 name = "cadcraft-cam"
 version = "0.1.0"
+dependencies = [
+ "cadcraft-doc",
+ "cadcraft-geom",
+]
 
 [[package]]
 name = "cadcraft-cli"

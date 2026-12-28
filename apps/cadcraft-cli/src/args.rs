@@ -87,24 +87,66 @@ pub(crate) enum Command {
     Gcode(GcodeArgs),
 }
 
-/// Generate G-code using cadcraft-cam
+/// Write a drawing's contours as G-code in millimetres
+///
+/// The tool's centre follows each line, arc, circle, ellipse, polyline and spline of model space in
+/// one pass; there is no compensation for the tool's radius. Z 0 is the top of the material.
 #[derive(Args)]
 pub(crate) struct GcodeArgs {
+    #[arg(help = read_help())]
+    pub(crate) file: PathBuf,
+    /// The drawing's units; needed when the drawing doesn't declare them, and used instead of them when it does
+    #[arg(long, value_enum)]
+    pub(crate) units: Option<DrawingUnits>,
+    /// Depth of the cut below Z 0 in mm
+    #[arg(long, default_value_t = 1.0, value_parser = positive)]
+    pub(crate) depth: f64,
     /// Output .nc file (prints to stdout if omitted)
     #[arg(short, long)]
     pub(crate) output: Option<PathBuf>,
     /// Tool diameter in mm
-    #[arg(long, default_value_t = 6.0)]
+    #[arg(long, default_value_t = 6.0, value_parser = positive)]
     pub(crate) tool_diameter: f64,
     /// Spindle speed in RPM
     #[arg(long, default_value_t = 12000)]
     pub(crate) rpm: u32,
     /// Feed rate in mm/min
-    #[arg(long, default_value_t = 800.0)]
+    #[arg(long, default_value_t = 800.0, value_parser = positive)]
     pub(crate) feed: f64,
     /// Safe Z height in mm
-    #[arg(long, default_value_t = 5.0)]
+    #[arg(long, default_value_t = 5.0, value_parser = positive)]
     pub(crate) safe_z: f64,
+}
+
+/// `gcode --units`.
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub(crate) enum DrawingUnits {
+    Mm,
+    Cm,
+    M,
+    In,
+    Ft,
+}
+
+impl DrawingUnits {
+    /// The `$INSUNITS` code.
+    pub(crate) fn insunits(self) -> i64 {
+        match self {
+            DrawingUnits::In => 1,
+            DrawingUnits::Ft => 2,
+            DrawingUnits::Mm => 4,
+            DrawingUnits::Cm => 5,
+            DrawingUnits::M => 6,
+        }
+    }
+}
+
+/// A finite number over 0.
+fn positive(v: &str) -> Result<f64, ValueError> {
+    match v.parse::<f64>() {
+        Ok(t) if t.is_finite() && t > 0.0 => Ok(t),
+        _ => Err(ValueError::Positive(v.to_string())),
+    }
 }
 
 /// Print a drawing's summary as JSON
@@ -527,6 +569,8 @@ pub(crate) enum ValueError {
     CmdJson(#[from] serde_json::Error),
     #[error("expected a number of 0 or more, got `{0}`")]
     Tolerance(String),
+    #[error("expected a number over 0, got `{0}`")]
+    Positive(String),
     #[error("expected one of launch, headless, error, got `{0}`")]
     WhenClosed(String),
     #[error(transparent)]

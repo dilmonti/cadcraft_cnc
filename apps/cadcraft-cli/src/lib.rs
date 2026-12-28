@@ -144,7 +144,7 @@ where
         Command::Perf(a) => perf(a.target.as_ref(), &mut io),
         Command::Sample(a) => sample(a, &mut io),
         Command::Roundtrip(a) => roundtrip(a, &mut io),
-        Command::Gcode(a) => gcode::run(a),
+        Command::Gcode(a) => gcode::run(a, &mut io),
     };
     let mut code = 0;
     if let Err(e) = result {
