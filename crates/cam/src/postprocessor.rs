@@ -2,8 +2,25 @@ use crate::tool::Tool;
 
 #[derive(Debug, Clone)]
 pub enum Move {
-    Rapid { x: f64, y: f64, z: f64 },  // G00
-    Linear { x: f64, y: f64, z: f64 }, // G01
+    Rapid {
+        x: f64,
+        y: f64,
+        z: f64,
+    }, // G00
+    Linear {
+        x: f64,
+        y: f64,
+        z: f64,
+    }, // G01
+    /// G03 when `ccw`, else G02: around (`cx`, `cy`) at the height the tool is at.
+    Arc {
+        x: f64,
+        y: f64,
+        z: f64,
+        cx: f64,
+        cy: f64,
+        ccw: bool,
+    },
 }
 
 /// The moves one tool makes.
@@ -22,6 +39,7 @@ pub fn generate_gcode(operations: &[Operation], safe_z: f64) -> String {
     // Encabezado de seguridad
     out.push_str("(Generado por cadcraft_cnc)\n");
     out.push_str("G21 (Milimetros)\n");
+    out.push_str("G17 (Plano XY)\n");
     out.push_str("G90 (Coordenadas absolutas)\n");
     out.push_str(&format!("G00 Z{:.3}\n", safe_z));
 
@@ -57,15 +75,27 @@ fn push_moves(out: &mut String, op: &Operation, safe_z: f64) {
     let tool = &op.tool;
     // Lowering the tool, straight down or on a slope, uses the plunge rate.
     let mut current_z = safe_z;
+    // Where the tool is as the program says it, rounded: arc centres are given from there.
+    let rounded = |v: f64| (v * 1000.0).round() / 1000.0;
+    let mut at = (0.0, 0.0);
     for m in &op.moves {
         match m {
             Move::Rapid { x, y, z } => {
                 out.push_str(&format!("G00 X{:.3} Y{:.3} Z{:.3}\n", x, y, z));
+                at = (rounded(*x), rounded(*y));
                 current_z = *z;
             }
             Move::Linear { x, y, z } => {
                 let feed = if *z < current_z { tool.plunge_rate } else { tool.feed_rate };
                 out.push_str(&format!("G01 X{:.3} Y{:.3} Z{:.3} F{:.1}\n", x, y, z, feed));
+                at = (rounded(*x), rounded(*y));
+                current_z = *z;
+            }
+            Move::Arc { x, y, z, cx, cy, ccw } => {
+                let code = if *ccw { "G03" } else { "G02" };
+                let (i, j) = (cx - at.0, cy - at.1);
+                out.push_str(&format!("{code} X{x:.3} Y{y:.3} I{i:.4} J{j:.4} F{:.1}\n", tool.feed_rate));
+                at = (rounded(*x), rounded(*y));
                 current_z = *z;
             }
         }

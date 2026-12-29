@@ -640,6 +640,8 @@ fn reset_ui(app: &mut CadApp) {
     let (language, dialog, start_tab) = (app.ui.interface_language, app.ui.dialog.take(), app.ui.start_tab);
     let recent_files = std::mem::take(&mut app.ui.recent_files);
     let shortcuts = std::mem::take(&mut app.ui.shortcuts);
+    // The tool library is the user's own data, like the shortcuts.
+    let mill_tools = std::mem::take(&mut app.ui.mill_tools);
     let (last_lisp_dir, last_pgp_dir) = (app.ui.last_lisp_dir.take(), app.ui.last_pgp_dir.take());
     app.ui = crate::UiState {
         interface_language: language,
@@ -649,6 +651,7 @@ fn reset_ui(app: &mut CadApp) {
         shortcuts,
         last_lisp_dir,
         last_pgp_dir,
+        mill_tools,
         ..Default::default()
     };
     // Where the host has no native menu bar the in-window one is the only menu: the reset must

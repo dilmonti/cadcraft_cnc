@@ -44,8 +44,10 @@ pub mod qleaderdlg;
 // The Find and Replace window behind the FIND command.
 pub mod arraydlg;
 pub mod finddlg;
+mod gcodedlg;
 pub mod hatchdlg;
 mod line_editor;
+pub mod milltools;
 mod mtext_editor;
 mod panel_state;
 mod renamedlg;
@@ -168,6 +170,8 @@ pub struct UiState {
     pub last_lisp_dir: Option<String>,
     /// The folder the Command Aliases dialog last imported a `.pgp` file from.
     pub last_pgp_dir: Option<String>,
+    /// The milling tools GCODE cuts with ([`milltools`]).
+    pub mill_tools: Vec<milltools::MillTool>,
     /// Options ▸ Display ▸ Use system title bar: where the desktop leaves the window frame to the app (GNOME on
     /// Wayland), keep the desktop's frame instead of the framework's title bar ([`title_bar`]). Kept in the desktop
     /// workspace file, which is read before the window opens.
@@ -254,6 +258,7 @@ impl Default for UiState {
             hatch_patterns: Default::default(),
             last_lisp_dir: None,
             last_pgp_dir: None,
+            mill_tools: milltools::default_tools(),
             system_title_bar: false,
         }
     }
@@ -489,6 +494,10 @@ pub struct CadApp {
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
     rename_dlg: Option<renamedlg::State>,
+    /// The Export G-Code window while open ([`gcodedlg`]).
+    gcode_dlg: Option<gcodedlg::State>,
+    /// The Milling Tools window while open ([`milltools`]).
+    mill_tools_dlg: Option<milltools::State>,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
     /// The Adjust Image window was asked for and its command still runs ([`imagedlg`]).
@@ -627,6 +636,8 @@ impl CadApp {
             alias_dlg: None,
             hatch_dlg: None,
             rename_dlg: None,
+            gcode_dlg: None,
+            mill_tools_dlg: None,
             array_dlg: None,
             image_dlg: false,
             image_dlg_started: None,
@@ -1059,6 +1070,7 @@ impl CadApp {
         if let Some(dir) = &self.ui.last_lisp_dir {
             prefs["lispDir"] = json!(dir);
         }
+        prefs["millTools"] = json!(self.ui.mill_tools);
         if let Some(dir) = self.ui.last_pgp_dir.as_deref().filter(|d| !d.is_empty()) {
             prefs["lastPgpDir"] = json!(dir);
         }
@@ -1110,6 +1122,9 @@ impl CadApp {
         }
         if let Some(dir) = v.get("lispDir").and_then(Value::as_str).filter(|d| !d.is_empty()) {
             self.ui.last_lisp_dir = Some(dir.to_string());
+        }
+        if let Some(tools) = v.get("millTools").and_then(milltools::from_prefs) {
+            self.ui.mill_tools = tools;
         }
         if let Some(dir) = v.get("lastPgpDir").and_then(Value::as_str).filter(|d| !d.is_empty()) {
             self.ui.last_pgp_dir = Some(dir.to_string());

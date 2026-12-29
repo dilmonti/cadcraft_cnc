@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use cadcraft_doc::{Drawing, Entity, EntityKind, Prim};
 use cadcraft_geom::{EPS, Vec2, Vec3};
 
+use crate::path::{Path, Step};
 use crate::postprocessor::Move;
 
 /// How far a chord may run from the curve it replaces, in mm.
-const CHORD_TOLERANCE_MM: f64 = 0.01;
+const CHORD_TOLERANCE_MM: f64 = 0.001;
 
 /// What [`contours`] took from a drawing, and what it left out.
 #[derive(Debug, Default)]
@@ -26,8 +27,7 @@ pub struct Contours {
 pub fn contours(d: &Drawing, units_per_mm: f64, only: Option<&str>) -> Contours {
     let mut out = Contours::default();
     for e in d.model.iter().filter(|e| only.is_none_or(|l| same_layer(l, &e.common.layer))) {
-        let layer_shown = d.layer(&e.common.layer).is_none_or(|l| l.on && !l.frozen && l.plot);
-        if !e.common.visible || !layer_shown {
+        if !shown(d, e) {
             out.hidden += 1;
             continue;
         }
@@ -37,6 +37,24 @@ pub fn contours(d: &Drawing, units_per_mm: f64, only: Option<&str>) -> Contours 
             _ => *out.unsupported.entry(e.kind.dxf_name().to_string()).or_insert(0) += 1,
         }
     }
+    out
+}
+
+/// Whether `e` is visible, on a layer that is on, thawed and plotted.
+fn shown(d: &Drawing, e: &Entity) -> bool {
+    e.common.visible && d.layer(&e.common.layer).is_none_or(|l| l.on && !l.frozen && l.plot)
+}
+
+/// The layers of `d` with something [`contours`] can follow, by name.
+pub fn cuttable_layers(d: &Drawing) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in d.model.iter() {
+        let layer = &e.common.layer;
+        if !out.iter().any(|l| same_layer(l, layer)) && shown(d, e) && path(e, 1.0).is_some() {
+            out.push(layer.clone());
+        }
+    }
+    out.sort_by_cached_key(|l| l.to_lowercase());
     out
 }
 
@@ -101,23 +119,21 @@ pub fn pass_depths(depth: f64, step: Option<f64>) -> Option<Vec<f64>> {
 /// Moves that cut each path at every depth of `passes` (mm below Z 0) before going on to the next,
 /// travelling between paths at `safe_z`. The tool stays down between passes: a closed path goes
 /// round again from its start, an open one is cut back the other way.
-pub fn cut_moves(paths: &[Vec<Vec2>], passes: &[f64], safe_z: f64) -> Vec<Move> {
+pub fn cut_moves(paths: &[Path], passes: &[f64], safe_z: f64) -> Vec<Move> {
     let mut moves = Vec::new();
     for p in paths {
-        let Some(first) = p.first() else { continue };
-        let closed = p.last() == Some(first);
-        moves.push(Move::Rapid { x: first.x, y: first.y, z: safe_z });
-        let mut at = *first;
+        moves.push(Move::Rapid { x: p.start.x, y: p.start.y, z: safe_z });
+        let back = p.reversed();
+        let mut at = p.start;
         for (i, depth) in passes.iter().enumerate() {
-            let mut cut = |v: &Vec2| {
-                moves.push(Move::Linear { x: v.x, y: v.y, z: -depth });
-                at = *v;
-            };
-            if closed || i % 2 == 0 {
-                p.iter().for_each(&mut cut);
-            } else {
-                p.iter().rev().for_each(&mut cut);
-            }
+            let pass = if p.is_closed() || i % 2 == 0 { p } else { &back };
+            // Down to this pass, then along it.
+            moves.push(Move::Linear { x: pass.start.x, y: pass.start.y, z: -depth });
+            moves.extend(pass.steps.iter().map(|s| match *s {
+                Step::Line { to } => Move::Linear { x: to.x, y: to.y, z: -depth },
+                Step::Arc { to, center, ccw } => Move::Arc { x: to.x, y: to.y, z: -depth, cx: center.x, cy: center.y, ccw },
+            }));
+            at = pass.end();
         }
         // Straight up before the next path, so no rapid crosses the material.
         moves.push(Move::Rapid { x: at.x, y: at.y, z: safe_z });
@@ -146,10 +162,10 @@ mod tests {
         let closed = vec![Vec2::new(50.0, 0.0), Vec2::new(55.0, 0.0), Vec2::new(55.0, 5.0), Vec2::new(50.0, 0.0)];
         for passes in [&[3.0, 6.0][..], &[3.0, 6.0, 9.0]] {
             let paths = [open.clone(), closed.clone()];
-            let moves = cut_moves(&paths, passes, 5.0);
+            let moves = cut_moves(&paths.clone().map(|p| Path::fit(&p).unwrap()), passes, 5.0);
             let mut at = (Vec2::new(0.0, 0.0), 5.0);
             for m in &moves {
-                let (Move::Rapid { x, y, z } | Move::Linear { x, y, z }) = *m;
+                let (Move::Rapid { x, y, z } | Move::Linear { x, y, z } | Move::Arc { x, y, z, .. }) = *m;
                 let to = Vec2::new(x, y);
                 if to != at.0 {
                     let along = paths.iter().any(|p| p.windows(2).any(|w| (w[0], w[1]) == (at.0, to) || (w[1], w[0]) == (at.0, to)));

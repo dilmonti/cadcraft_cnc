@@ -288,6 +288,7 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("All files"), vec!["*"]),
         ],
         Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
+        Pick::Save(name) if name.ends_with(".nc") => vec![(i18n::t("G-code (NC)"), vec!["nc"]), (i18n::t("All files"), vec!["*"])],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
         Pick::PlotStyleOpen | Pick::PlotStyleSave(_) => {
             vec![(i18n::t("CADCraft plot styles (JSON)"), vec!["json"]), (i18n::t("All files"), vec!["*"])]

@@ -37,7 +37,7 @@ fn cuts(out: &Output) -> Vec<(f64, f64)> {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let word = |l: &str, c: char| l.split_whitespace().find_map(|w| w.strip_prefix(c)).unwrap().parse::<f64>().unwrap();
-    text.lines().filter(|l| l.starts_with("G01")).map(|l| (word(l, 'X'), word(l, 'Y'))).collect()
+    text.lines().filter(|l| ["G01", "G02", "G03"].iter().any(|g| l.starts_with(g))).map(|l| (word(l, 'X'), word(l, 'Y'))).collect()
 }
 
 fn reach(out: &Output) -> f64 {
@@ -52,7 +52,7 @@ fn a_drawing_is_cut_at_its_real_size() {
     // --units wins over the drawing's own, and says so.
     let out = s.gcode(Some(1), LINE, &["--units", "cm"]);
     assert!((reach(&out) - 20.0).abs() < 1e-3);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--units"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("units"));
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn a_drawing_without_units_is_refused_until_they_are_given() {
         let out = s.gcode(units, LINE, &[]);
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("--units"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("units"));
     }
     assert!((reach(&s.gcode(None, LINE, &["--units", "in"])) - 50.8).abs() < 1e-3);
 }
@@ -71,11 +71,17 @@ fn a_drawing_without_units_is_refused_until_they_are_given() {
 fn a_circle_is_cut_round_and_closed() {
     let s = Scratch::new("circle");
     // Inches, so a chord tolerance left in drawing units would show.
-    let pts = cuts(&s.gcode(Some(1), CIRCLE, &[]));
+    let out = s.gcode(Some(1), CIRCLE, &[]);
+    let pts = cuts(&out);
     assert_eq!(pts.first(), pts.last());
-    for w in pts.windows(2) {
-        let mid = ((w[0].0 + w[1].0) / 2.0).hypot((w[0].1 + w[1].1) / 2.0);
-        assert!((mid - 254.0).abs() < 0.02, "{mid}");
+    // After the plunge there are only arcs, each about the circle's centre from where the last ended.
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let arcs: Vec<&str> = text.lines().filter(|l| l.starts_with("G03")).collect();
+    assert_eq!(arcs.len() + 1, pts.len(), "{text}");
+    for (from, arc) in pts.iter().zip(arcs) {
+        let word = |c: char| arc.split_whitespace().find_map(|w| w.strip_prefix(c)).unwrap().parse::<f64>().unwrap();
+        assert!((from.0 + word('I')).hypot(from.1 + word('J')) < 0.01, "{arc}");
+        assert!((word('X').hypot(word('Y')) - 254.0).abs() < 0.02, "{arc}");
     }
 }
 

@@ -82,6 +82,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.spacemouse", "3D Mouse...", &["Tools", "3D Mouse..."], None),
     ("ui.spacemouse.calibrate", "Calibrate 3D Mouse", &[], None),
     ("ui.spacemouse.navigate", "3D Mouse Navigation", &[], None),
+    ("ui.dialog.milltools", "Milling Tools...", &["Tools", "Milling Tools..."], None),
+    ("ui.milltools", "Milling Tool Library", &[], None),
     ("ui.dock", "Arrange Panel", &[], None),
     ("ui.dock.reset", "Reset Panel Layout", &["Window", "Reset Panel Layout"], None),
     ("ui.open", "Open...", &[], Some("Cmd+O")),
@@ -160,6 +162,9 @@ pub fn run_ui_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Resu
 fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if let Some(result) = crate::spacemouse::route(app, id, params) {
         return Some(result);
+    }
+    if let Some(r) = crate::milltools::route(app, id, params) {
+        return Some(r);
     }
     if let Some(r) = crate::xrefs::route(app, id, params) {
         return Some(r);
@@ -656,6 +661,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             let (animations, save_version) = (app.ui.animations, std::mem::take(&mut app.ui.save_version));
             let system_cursor = app.system_cursor_default;
             // The user's shortcuts and import folder are preferences, not palette layout.
+            let mill_tools = std::mem::take(&mut app.ui.mill_tools);
             let (shortcuts, last_pgp_dir) = (std::mem::take(&mut app.ui.shortcuts), app.ui.last_pgp_dir.take());
             app.ui = crate::UiState {
                 in_window_menu: menu,
@@ -667,6 +673,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 system_cursor,
                 shortcuts,
                 last_pgp_dir,
+                mill_tools,
                 ..Default::default()
             };
             Ok(Value::Null)
@@ -749,6 +756,10 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.
         "rename" | "ren" if params.is_null() && app.session.doc().is_ok() => {
             crate::renamedlg::open(app);
+            Ok(Value::Null)
+        }
+        "gcode" if params.is_null() && app.session.state().is_ok() => {
+            crate::gcodedlg::open(app);
             Ok(Value::Null)
         }
         "aliasedit" if params.is_null() => {

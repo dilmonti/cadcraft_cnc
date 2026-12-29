@@ -135,6 +135,16 @@ pub(crate) struct GcodeArgs {
     pub(crate) safe_z: f64,
 }
 
+impl From<CutSide> for cadcraft_cam::program::CutSide {
+    fn from(side: CutSide) -> Self {
+        match side {
+            CutSide::On => Self::On,
+            CutSide::Outside => Self::Outside,
+            CutSide::Inside => Self::Inside,
+        }
+    }
+}
+
 /// `gcode --op`: how to cut one layer. What is `None` comes from the command's other options.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayerOp {
@@ -204,14 +214,8 @@ pub(crate) enum DrawingUnits {
 
 impl DrawingUnits {
     /// The `$INSUNITS` code.
-    pub(crate) fn insunits(self) -> i64 {
-        match self {
-            DrawingUnits::In => 1,
-            DrawingUnits::Ft => 2,
-            DrawingUnits::Mm => 4,
-            DrawingUnits::Cm => 5,
-            DrawingUnits::M => 6,
-        }
+    pub(crate) fn insunits(self) -> Option<i64> {
+        self.to_possible_value().and_then(|v| cadcraft_cam::program::unit_code(v.get_name()))
     }
 }
 

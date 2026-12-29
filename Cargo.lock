@@ -857,6 +857,7 @@ dependencies = [
 name = "cadcraft-engine"
 version = "0.22.1"
 dependencies = [
+ "cadcraft-cam",
  "cadcraft-color",
  "cadcraft-constraints",
  "cadcraft-doc",
@@ -975,6 +976,7 @@ name = "cadcraft-ui-egui"
 version = "0.22.1"
 dependencies = [
  "arboard",
+ "cadcraft-cam",
  "cadcraft-color",
  "cadcraft-doc",
  "cadcraft-engine",

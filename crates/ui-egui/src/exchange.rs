@@ -258,7 +258,7 @@ pub(crate) fn version_params(ui: &crate::UiState, path: &str) -> Value {
     }
 }
 
-fn no_picker(app: &mut CadApp, name: &str, example: &str) -> Result<Value, String> {
+pub(crate) fn no_picker(app: &mut CadApp, name: &str, example: &str) -> Result<Value, String> {
     let msg = format!("{name}: there is no file dialog here; run it with parameters, e.g. {example}");
     app.session.echo(msg.clone());
     Err(msg)

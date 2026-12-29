@@ -101,6 +101,8 @@ pub struct Tokens {
     pub compare_this: Color32,
     pub compare_other: Color32,
     pub compare_area: Color32,
+    /// The path a milling tool takes and its direction arrows, drawn over the drawing.
+    pub toolpath: Color32,
     pub window_stroke: Color32,
     pub crossing_stroke: Color32,
     pub cmd_bg: Color32,
@@ -160,6 +162,7 @@ impl Tokens {
         compare_this: Color32::from_rgb(0x4c, 0xd9, 0x7b),
         compare_other: Color32::from_rgb(0xff, 0x5c, 0x5c),
         compare_area: Color32::from_rgb(0xff, 0xb4, 0x3c),
+        toolpath: Color32::from_rgb(0xff, 0x4f, 0xa3),
         window_stroke: Color32::from_rgb(0x6f, 0xa8, 0xff),
         crossing_stroke: Color32::from_rgb(0x7f, 0xe0, 0x7f),
         cmd_bg: Color32::from_rgba_premultiplied(0x34, 0x3c, 0x4a, 0xf0),
