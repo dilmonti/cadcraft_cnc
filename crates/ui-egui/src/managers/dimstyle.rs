@@ -7,7 +7,7 @@
 use std::hash::{Hash, Hasher};
 
 use cadcraft_engine::doc::{DimStyle, Drawing, EntityKind};
-use cadcraft_engine::properties::{DIM_PROPS, DimProp, DimPropKind, dim_options, dim_value, join_post, split_post};
+use cadcraft_engine::properties::{DIM_PROPS, DimProp, DimPropKind, basic_fonts, dim_options, dim_value, font_family, join_post, split_post};
 use egui::{RichText, vec2};
 use serde_json::{Map, Value, json};
 
@@ -32,6 +32,9 @@ fn tab_label(i: usize) -> &'static str {
         _ => crate::tl!("Tolerances"),
     }
 }
+
+/// The key of a font picked for the text, which is no variable of the style itself.
+const TEXT_FONT: &str = "textFont";
 
 #[derive(Clone, Default, PartialEq)]
 enum Page {
@@ -330,7 +333,7 @@ fn list_page(
                 crate::tf!("Preview of: {style}", style = st.selected)
             };
             ui.label(RichText::new(label).strong());
-            preview(ui, d, &shown, vec2(320.0, 240.0));
+            preview(ui, d, &shown, None, vec2(320.0, 240.0));
             ui.label(RichText::new(crate::tl!("Description")).strong());
             ui.label(description(d, &st.selected, current, overrides));
         });
@@ -482,7 +485,8 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, actions: &mut Vec<(
             });
         });
         ui.vertical(|ui| {
-            preview(ui, d, &from_json(&st.values), vec2(300.0, 225.0));
+            let font = st.values.get(TEXT_FONT).and_then(Value::as_str);
+            preview(ui, d, &from_json(&st.values), font, vec2(300.0, 225.0));
         });
     });
     ui.separator();
@@ -669,9 +673,33 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
         });
         if let Some(v) = new.filter(|v| *v != cur) {
             st.values.insert(p.field.into(), v);
+            if p.field == "textStyle" {
+                st.values.remove(TEXT_FONT);
+            }
         }
         ui.end_row();
+        if p.field == "textStyle" {
+            font_row(ui, d, st);
+        }
     }
+}
+
+/// The font of the text: the one picked, or the text style's. OK gives it to the command, which
+/// finds or makes the text style with it.
+fn font_row(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
+    let label = ui.label(crate::tl!("Text font"));
+    let of_style = st.values.get("textStyle").and_then(Value::as_str).and_then(|n| d.text_style(n)).map(|t| json!(font_family(&t.font)));
+    let cur = st.values.get(TEXT_FONT).cloned().or(of_style.clone()).unwrap_or(Value::Null);
+    let options = basic_fonts().into_iter().map(|f| (json!(f), f)).collect();
+    let id = egui::Id::unique(("dimstyle_field", &st.editing, TEXT_FONT));
+    if let Some(v) = ui.label_inputs_by(label.id, |ui| combo(ui, id, &cur, options)) {
+        if Some(&v) == of_style.as_ref() {
+            st.values.remove(TEXT_FONT);
+        } else {
+            st.values.insert(TEXT_FONT.into(), v);
+        }
+    }
+    ui.end_row();
 }
 
 /// A drop-down of `options` (value, label) showing `cur`'s label; the value picked.
@@ -756,14 +784,16 @@ fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, o
 
 /// Sample dimensions drawn with `style`: a plate with a hole and a slanted edge, dimensioned
 /// linear, aligned, angular and diameter, sized to the style's text.
-fn preview(ui: &mut egui::Ui, d: &Drawing, style: &DimStyle, size: egui::Vec2) {
+fn preview(ui: &mut egui::Ui, d: &Drawing, style: &DimStyle, font: Option<&str>, size: egui::Vec2) {
     let mut hasher = std::hash::DefaultHasher::new();
     serde_json::to_string(style).unwrap_or_default().hash(&mut hasher);
     serde_json::to_string(&d.text_styles).unwrap_or_default().hash(&mut hasher);
-    super::sample_picture(ui, "dimstyle_preview", hasher.finish(), size, || sample(d, style));
+    font.hash(&mut hasher);
+    super::sample_picture(ui, "dimstyle_preview", hasher.finish(), size, || sample(d, style, font));
 }
 
-fn sample(d: &Drawing, style: &DimStyle) -> Option<cadcraft_engine::Session> {
+/// `font` is a font picked in place of the text style's.
+fn sample(d: &Drawing, style: &DimStyle, font: Option<&str>) -> Option<cadcraft_engine::Session> {
     let mut s = cadcraft_engine::Session::new();
     {
         let doc = s.doc_mut().ok()?;
@@ -772,6 +802,9 @@ fn sample(d: &Drawing, style: &DimStyle) -> Option<cadcraft_engine::Session> {
         doc.dim_styles = vec![DimStyle { name: "Preview".into(), ..style.clone() }].into();
         doc.header.set_str("DIMSTYLE", "Preview");
         doc.sync_dim_vars();
+    }
+    if let Some(f) = font {
+        s.execute("dimstyle", &json!({ "name": "Preview", "textFont": f })).ok()?;
     }
     // Sizes in text heights, so any style's text reads at preview size.
     let text = d.text_style(&style.text_style).map(|t| t.height).filter(|h| *h > 0.0).unwrap_or(style.text_height * style.effective_scale(1.0));

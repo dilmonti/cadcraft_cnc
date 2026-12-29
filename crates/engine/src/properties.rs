@@ -13,6 +13,8 @@ use std::collections::HashSet;
 use cadcraft_doc::{
     Attrib, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Image, Lineweight, MText, Text, Transparency, VAlign, Viewport,
 };
+use cadcraft_fonts::BUILTIN_FONT;
+use cadcraft_fonts::ttf::{FontEntry, installed_fonts};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -871,6 +873,57 @@ fn measurement_text(dm: &Dimension, st: &DimStyle, meas: f64, paper: bool) -> St
     }
 }
 
+/// The font families offered for dimension text: the common ones for drawings, and the ones that
+/// stand in for them where those aren't sold.
+const BASIC_FONTS: &[&str] = &[
+    "Arial",
+    "Times New Roman",
+    "Courier New",
+    "Verdana",
+    "Georgia",
+    "Calibri",
+    "Liberation Sans",
+    "Liberation Serif",
+    "Liberation Mono",
+    "DejaVu Sans",
+    "DejaVu Serif",
+    "DejaVu Sans Mono",
+];
+
+/// The [`BASIC_FONTS`] installed here, after the built-in font.
+pub fn basic_fonts() -> Vec<String> {
+    let installed = installed_fonts();
+    let mut out = vec![BUILTIN_FONT.to_string()];
+    out.extend(BASIC_FONTS.iter().filter(|b| installed.iter().any(|f| f.family == **b && is_regular(f))).map(|b| (*b).to_string()));
+    out
+}
+
+fn is_regular(f: &FontEntry) -> bool {
+    ["Regular", "Book", "Normal", "Roman"].iter().any(|s| f.style.eq_ignore_ascii_case(s))
+}
+
+/// What a text style stores for the font called `name` (a family, a file or an SHX font);
+/// `None` when there is no such font here.
+pub(crate) fn regular_font_file(name: &str) -> Option<String> {
+    if name.eq_ignore_ascii_case(BUILTIN_FONT) {
+        return Some(BUILTIN_FONT.to_string());
+    }
+    let family = installed_fonts().into_iter().find(|f| f.family.eq_ignore_ascii_case(name) && is_regular(f));
+    family
+        .map(|f| f.file)
+        .or_else(|| (cadcraft_fonts::ttf::find(name).is_some() || cadcraft_fonts::shx::find(name).is_some()).then(|| name.to_string()))
+}
+
+/// The family of a text style's `font`, when it is installed; else the name as it is.
+pub fn font_family(font: &str) -> String {
+    let font = font.trim();
+    if font.is_empty() {
+        return BUILTIN_FONT.to_string();
+    }
+    let of_regular = |f: &FontEntry| is_regular(f) && (f.file.eq_ignore_ascii_case(font) || f.family.eq_ignore_ascii_case(font));
+    installed_fonts().into_iter().find(of_regular).map_or_else(|| font.to_string(), |f| f.family)
+}
+
 fn dimension_groups(c: &Ctx, ents: &[&Entity], dims: &[&Dimension]) -> Vec<Group> {
     let styles: Vec<DimStyle> = dims.iter().map(|dm| c.d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides)).collect();
     let values: Vec<Value> = styles.iter().map(|st| serde_json::to_value(st).unwrap_or(Value::Null)).collect();
@@ -902,6 +955,12 @@ fn dimension_groups(c: &Ctx, ents: &[&Entity], dims: &[&Dimension]) -> Vec<Group
                 fixed_height(c, &mut r, &styles);
             }
             rows.push(r);
+            if p.field == "textStyle" {
+                let font = |st: &DimStyle| json!(c.d.text_style(&st.text_style).map_or_else(String::new, |t| font_family(&t.font)));
+                let options = basic_fonts().into_iter().map(|f| Choice::new(json!(f), f)).collect();
+                let r = c.choice("textFont", "Text font", Kind::TextStyle, options, styles.iter().map(font));
+                rows.push(r.overridden_if(dims.iter().any(|dm| overrides(dm, "textStyle"))));
+            }
         }
         match name {
             "Text" => {

@@ -236,6 +236,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `dimstyle.overrides`: set the current style's overrides (the header DIM* variables).
 fn run_overrides(s: &mut Session, p: &Value) -> Result<Value> {
+    let like = current_settings(s.doc()?).text_style;
+    let p = &super::props::text_font::resolve(s, "dimstyle.overrides", p, &like)?;
     let clear = bool_or(p, "clear", false);
     let mut given = serde_json::Map::new();
     for (k, v) in p.as_object().into_iter().flatten() {

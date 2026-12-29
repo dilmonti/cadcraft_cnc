@@ -383,6 +383,7 @@ fn working_set(d: &Drawing) -> Option<std::collections::HashSet<Handle>> {
 }
 
 pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let p = &super::text_font::resolve_for_targets(s, "properties.set", p)?;
     let hs = targets(s, p)?;
     if hs.is_empty() {
         return Err(bad("properties.set", "nothing selected"));
@@ -1142,6 +1143,8 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
         let field = |n: &str| match n {
             "prefix" | "suffix" => Some("post"),
             "altPrefix" | "altSuffix" => Some("altPost"),
+            // The font is its text style's.
+            "textFont" => Some("textStyle"),
             n => DimStyle::field_name(n),
         };
         for f in names.iter().filter_map(Value::as_str).filter_map(field) {

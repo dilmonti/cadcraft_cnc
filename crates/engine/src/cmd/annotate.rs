@@ -114,7 +114,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Dimension", "Override"])
             .alias(&["dov", "dimover"])
             .params(
-                "{handles?, <DimStyle fields or DIM* variables: values>, clear?: bool, text?: override text} \
+                "{handles?, <DimStyle fields or DIM* variables: values>, textFont?: font name, clear?: bool, text?: override text} \
                  → {changed: how many dimensions it changed (other objects are left as they are), locked: dimensions left as they are \
                  (on a locked layer, or outside the working set of a reference edited in place), ignored?: names it did not take, message?}",
             )
