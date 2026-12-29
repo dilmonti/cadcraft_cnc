@@ -89,8 +89,12 @@ pub(crate) enum Command {
 
 /// Write a drawing's contours as G-code in millimetres
 ///
-/// The tool's centre follows each line, arc, circle, ellipse, polyline and spline of model space in
-/// one pass; there is no compensation for the tool's radius. Z 0 is the top of the material.
+/// The tool follows the lines, arcs, circles, ellipses, polylines and splines of model space; ones
+/// that meet end to end are cut as one contour. Z 0 is the top of the material.
+///
+/// To cut layers with different tools, define the tools with --tool and give each layer one with --op:
+///
+///   gcode part.dxf --depth 9 --step 3 --tool 1=6 --tool 2=3 --op HOLES,tool=2,side=inside --op OUTLINE,tool=1,side=outside
 #[derive(Args)]
 pub(crate) struct GcodeArgs {
     #[arg(help = read_help())]
@@ -98,9 +102,22 @@ pub(crate) struct GcodeArgs {
     /// The drawing's units; needed when the drawing doesn't declare them, and used instead of them when it does
     #[arg(long, value_enum)]
     pub(crate) units: Option<DrawingUnits>,
-    /// Depth of the cut below Z 0 in mm
-    #[arg(long, default_value_t = 1.0, value_parser = positive)]
+    /// Which side of the contours the tool runs on
+    #[arg(long, value_enum, default_value_t = CutSide::On, conflicts_with = "op")]
+    pub(crate) side: CutSide,
+    /// Final depth of the cut below Z 0 in mm; 9 and -9 are the same
+    #[arg(long, default_value_t = 1.0, value_parser = depth, allow_negative_numbers = true)]
     pub(crate) depth: f64,
+    /// How much deeper each pass goes in mm (default: the whole depth in one pass)
+    #[arg(long, value_parser = positive)]
+    pub(crate) step: Option<f64>,
+    /// A tool: its number in the machine and its diameter in mm; repeat for more
+    #[arg(long, value_name = "N=DIAMETER", action = ArgAction::Append, value_parser = tool_def, conflicts_with = "tool_diameter")]
+    pub(crate) tool: Vec<(u32, f64)>,
+    /// Cut only this layer, with its own tool=N, side=on|outside|inside, depth=, step=, rpm= and feed=; repeat for more, cut in the order given.
+    /// What it leaves out comes from the other options, and side is `on`
+    #[arg(long, value_name = "LAYER[,KEY=VALUE...]", action = ArgAction::Append, value_parser = layer_op)]
+    pub(crate) op: Vec<LayerOp>,
     /// Output .nc file (prints to stdout if omitted)
     #[arg(short, long)]
     pub(crate) output: Option<PathBuf>,
@@ -116,6 +133,63 @@ pub(crate) struct GcodeArgs {
     /// Safe Z height in mm
     #[arg(long, default_value_t = 5.0, value_parser = positive)]
     pub(crate) safe_z: f64,
+}
+
+/// `gcode --op`: how to cut one layer. What is `None` comes from the command's other options.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LayerOp {
+    pub(crate) layer: String,
+    pub(crate) tool: Option<u32>,
+    pub(crate) side: CutSide,
+    pub(crate) depth: Option<f64>,
+    pub(crate) step: Option<f64>,
+    pub(crate) rpm: Option<u32>,
+    pub(crate) feed: Option<f64>,
+}
+
+fn layer_op(v: &str) -> Result<LayerOp, ValueError> {
+    // DXF layer names hold no comma or equals sign.
+    let mut parts = v.split(',').map(str::trim);
+    let layer = parts.next().filter(|l| !l.is_empty() && !l.contains('=')).ok_or_else(|| ValueError::OpLayer(v.to_string()))?;
+    let mut op = LayerOp { layer: layer.to_string(), tool: None, side: CutSide::On, depth: None, step: None, rpm: None, feed: None };
+    for part in parts {
+        let wrong = || ValueError::OpKey(part.to_string());
+        let (key, value) = part.split_once('=').ok_or_else(wrong)?;
+        match key {
+            "tool" => op.tool = Some(value.parse().map_err(|_| wrong())?),
+            "side" => op.side = CutSide::from_str(value, true).map_err(|_| wrong())?,
+            "depth" => op.depth = Some(depth(value)?),
+            "step" => op.step = Some(positive(value)?),
+            "rpm" => op.rpm = Some(value.parse().map_err(|_| wrong())?),
+            "feed" => op.feed = Some(positive(value)?),
+            _ => return Err(wrong()),
+        }
+    }
+    Ok(op)
+}
+
+/// `gcode --tool`: a tool number and its diameter.
+fn tool_def(v: &str) -> Result<(u32, f64), ValueError> {
+    let wrong = || ValueError::Tool(v.to_string());
+    let (n, d) = v.split_once('=').ok_or_else(wrong)?;
+    let n = n.trim().parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(wrong)?;
+    Ok((n, positive(d.trim())?))
+}
+
+/// A depth below Z 0, written with or without its minus sign.
+fn depth(v: &str) -> Result<f64, ValueError> {
+    positive(v.strip_prefix('-').unwrap_or(v))
+}
+
+/// `gcode --side`.
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub(crate) enum CutSide {
+    /// The tool's centre on the line: the cut is half the tool's diameter into each side
+    On,
+    /// Keep the part: round its outline and inside its holes, at the drawn size
+    Outside,
+    /// Cut an opening: inside its outline and round its islands, at the drawn size
+    Inside,
 }
 
 /// `gcode --units`.
@@ -571,6 +645,12 @@ pub(crate) enum ValueError {
     Tolerance(String),
     #[error("expected a number over 0, got `{0}`")]
     Positive(String),
+    #[error("expected a tool number and its diameter in mm, such as 1=6, got `{0}`")]
+    Tool(String),
+    #[error("expected a layer name first, such as HOLES,tool=2, got `{0}`")]
+    OpLayer(String),
+    #[error("expected tool=N, side=on|outside|inside, depth=MM, step=MM, rpm=N or feed=N, got `{0}`")]
+    OpKey(String),
     #[error("expected one of launch, headless, error, got `{0}`")]
     WhenClosed(String),
     #[error(transparent)]

@@ -91,3 +91,77 @@ fn what_cannot_be_cut_is_named() {
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn loose_lines_are_cut_as_one_part_at_its_drawn_size() {
+    let s = Scratch::new("side");
+    let line = |a: (i32, i32), b: (i32, i32)| format!("0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n", a.0, a.1, b.0, b.1);
+    let open = [line((-20, -20), (20, -20)), line((20, 20), (20, -20)), line((20, 20), (-20, 20))].concat();
+    let part = format!("{open}{}{CIRCLE}", line((-20, -20), (-20, 20)));
+
+    let out = s.gcode(Some(4), &part, &["--side", "outside", "--tool-diameter", "8"]);
+    assert!((reach(&out) - 24.0).abs() < 0.02);
+    // One plunge for the hole and one for the outline, the hole first and 4 mm within its circle.
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(text.lines().filter(|l| l.contains(" F400.0")).count(), 2, "{text}");
+    let first = cuts(&out)[0];
+    assert!((first.0.hypot(first.1) - 6.0).abs() < 0.03, "{first:?}");
+
+    let out = s.gcode(Some(4), &open, &["--side", "outside"]);
+    assert_eq!(out.status.code(), Some(1), "an open outline has no outside");
+    assert!(out.stdout.is_empty());
+}
+
+/// The program without its positions: tool changes, spindle starts and the depth of each plunge.
+fn outline(out: &Output) -> Vec<String> {
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut z = 0.0;
+    let mut kept = Vec::new();
+    for l in String::from_utf8_lossy(&out.stdout).lines() {
+        let to = l.split_whitespace().find_map(|w| w.strip_prefix('Z')).map_or(z, |w| w.parse::<f64>().unwrap());
+        if l.starts_with('T') || l.starts_with("M03") {
+            kept.push(l.split(" (").next().unwrap().to_string());
+        } else if l.starts_with("G01") && to < z {
+            kept.push(format!("{to}"));
+        }
+        z = to;
+    }
+    kept
+}
+
+#[test]
+fn a_deep_cut_takes_several_passes() {
+    let s = Scratch::new("passes");
+    for depth in ["-9", "9"] {
+        let out = s.gcode(Some(4), CIRCLE, &["--depth", depth, "--step", "3"]);
+        assert_eq!(outline(&out), ["M03 S12000", "-3", "-6", "-9"], "{depth}");
+    }
+}
+
+#[test]
+fn each_layer_is_cut_with_its_own_tool() {
+    let s = Scratch::new("tools");
+    let on = |layer: &str, r: &str| format!("0\nCIRCLE\n8\n{layer}\n10\n0\n20\n0\n40\n{r}\n");
+    let layers: String = ["Holes", "OUTLINE", "NOTES"].iter().map(|l| format!("0\nLAYER\n2\n{l}\n70\n0\n62\n7\n6\nCONTINUOUS\n")).collect();
+    // The tables go before the entities, in the same place as the first of them.
+    let part = format!(
+        "0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n{layers}0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{}{}{}",
+        on("OUTLINE", "20"),
+        on("Holes", "5"),
+        on("NOTES", "90")
+    );
+    let args = ["--depth", "-9", "--step", "3", "--tool", "1=6", "--tool", "2=3"];
+    let ops = ["--op", "holes,tool=2,side=inside,depth=4,rpm=18000", "--op", "OUTLINE,tool=1,side=outside"];
+    let out = s.gcode(Some(4), &part, &[&args[..], &ops].concat());
+    assert_eq!(outline(&out), ["T2 M06", "M03 S18000", "-3", "-4", "T1 M06", "M03 S12000", "-3", "-6", "-9"]);
+    let r: Vec<f64> = cuts(&out).iter().map(|p| p.0.hypot(p.1)).collect();
+    // Each contour is cut to size by its own tool's radius, and the layer not asked for isn't cut.
+    assert!((r[0] - 3.5).abs() < 0.02 && (r[r.len() - 1] - 23.0).abs() < 0.02, "{r:?}");
+    assert!(r.iter().all(|r| *r < 24.0));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("NOTES"));
+
+    // A tool nobody defined, and tools nobody assigned, are usage errors; a missing layer fails.
+    assert_eq!(s.gcode(Some(4), &part, &[&args[..], &["--op", "Holes,tool=7"]].concat()).status.code(), Some(2));
+    assert_eq!(s.gcode(Some(4), &part, &args).status.code(), Some(2));
+    assert_eq!(s.gcode(Some(4), &part, &["--op", "nowhere"]).status.code(), Some(1));
+}

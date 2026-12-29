@@ -21,10 +21,11 @@ pub struct Contours {
     pub hidden: usize,
 }
 
-/// The contours of `d`'s model space, where `units_per_mm` drawing units make a millimetre.
-pub fn contours(d: &Drawing, units_per_mm: f64) -> Contours {
+/// The contours of `d`'s model space, or of its layer `only`, where `units_per_mm` drawing units
+/// make a millimetre.
+pub fn contours(d: &Drawing, units_per_mm: f64, only: Option<&str>) -> Contours {
     let mut out = Contours::default();
-    for e in d.model.iter() {
+    for e in d.model.iter().filter(|e| only.is_none_or(|l| same_layer(l, &e.common.layer))) {
         let layer_shown = d.layer(&e.common.layer).is_none_or(|l| l.on && !l.frozen && l.plot);
         if !e.common.visible || !layer_shown {
             out.hidden += 1;
@@ -37,6 +38,11 @@ pub fn contours(d: &Drawing, units_per_mm: f64) -> Contours {
         }
     }
     out
+}
+
+/// Whether two layer names are the same layer: case doesn't count.
+pub fn same_layer(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// The points along `e` in drawing units, or `None` when it is not a flat curve parallel to XY.
@@ -70,15 +76,51 @@ fn path(e: &Entity, tol: f64) -> Option<Vec<Vec2>> {
     Some(out)
 }
 
-/// Moves that cut each path `depth` mm below Z 0, travelling between paths at `safe_z`.
-pub fn cut_moves(paths: &[Vec<Vec2>], depth: f64, safe_z: f64) -> Vec<Move> {
+/// The most passes one cut may take.
+const MAX_PASSES: f64 = 1000.0;
+
+/// How deep each pass goes, in mm: `step` further each time, the last one at `depth` exactly.
+/// Without a step, or with one deeper than the cut, there is one pass. `None` when it would take
+/// more than 1000 passes.
+pub fn pass_depths(depth: f64, step: Option<f64>) -> Option<Vec<f64>> {
+    let step = step.unwrap_or(depth);
+    if depth / step > MAX_PASSES {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut z = step;
+    // Rounding must not add a last pass that cuts nothing.
+    while z < depth - 1e-6 {
+        out.push(z);
+        z += step;
+    }
+    out.push(depth);
+    Some(out)
+}
+
+/// Moves that cut each path at every depth of `passes` (mm below Z 0) before going on to the next,
+/// travelling between paths at `safe_z`. The tool stays down between passes: a closed path goes
+/// round again from its start, an open one is cut back the other way.
+pub fn cut_moves(paths: &[Vec<Vec2>], passes: &[f64], safe_z: f64) -> Vec<Move> {
     let mut moves = Vec::new();
     for p in paths {
-        let (Some(first), Some(last)) = (p.first(), p.last()) else { continue };
+        let Some(first) = p.first() else { continue };
+        let closed = p.last() == Some(first);
         moves.push(Move::Rapid { x: first.x, y: first.y, z: safe_z });
-        moves.extend(p.iter().map(|v| Move::Linear { x: v.x, y: v.y, z: -depth }));
+        let mut at = *first;
+        for (i, depth) in passes.iter().enumerate() {
+            let mut cut = |v: &Vec2| {
+                moves.push(Move::Linear { x: v.x, y: v.y, z: -depth });
+                at = *v;
+            };
+            if closed || i % 2 == 0 {
+                p.iter().for_each(&mut cut);
+            } else {
+                p.iter().rev().for_each(&mut cut);
+            }
+        }
         // Straight up before the next path, so no rapid crosses the material.
-        moves.push(Move::Rapid { x: last.x, y: last.y, z: safe_z });
+        moves.push(Move::Rapid { x: at.x, y: at.y, z: safe_z });
     }
     moves
 }
@@ -88,17 +130,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rapids_never_travel_sideways_below_the_safe_height() {
-        let square = |x: f64| vec![Vec2::new(x, 0.0), Vec2::new(x + 5.0, 0.0), Vec2::new(x + 5.0, 5.0)];
-        let moves = cut_moves(&[square(0.0), square(50.0)], 2.0, 5.0);
-        let mut at = (0.0, 0.0, 5.0);
-        for m in &moves {
-            let (Move::Rapid { x, y, z } | Move::Linear { x, y, z }) = *m;
-            if matches!(m, Move::Rapid { .. }) && (x, y) != (at.0, at.1) {
-                assert!(at.2 >= 5.0 && z >= 5.0, "{moves:?}");
+    fn passes_go_down_by_the_step_and_end_at_the_depth() {
+        assert_eq!(pass_depths(9.0, Some(3.0)).unwrap(), [3.0, 6.0, 9.0]);
+        // What is left over is the last pass, and rounding adds none.
+        assert_eq!(pass_depths(8.0, Some(3.0)).unwrap(), [3.0, 6.0, 8.0]);
+        assert_eq!(pass_depths(0.3, Some(0.1)).unwrap().len(), 3);
+        assert_eq!(pass_depths(9.0, None).unwrap(), [9.0]);
+        assert_eq!(pass_depths(2.0, Some(3.0)).unwrap(), [2.0]);
+        assert!(pass_depths(9.0, Some(1e-9)).is_none());
+    }
+
+    #[test]
+    fn the_tool_only_moves_sideways_at_the_safe_height_or_along_the_path() {
+        let open = vec![Vec2::new(0.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 5.0)];
+        let closed = vec![Vec2::new(50.0, 0.0), Vec2::new(55.0, 0.0), Vec2::new(55.0, 5.0), Vec2::new(50.0, 0.0)];
+        for passes in [&[3.0, 6.0][..], &[3.0, 6.0, 9.0]] {
+            let paths = [open.clone(), closed.clone()];
+            let moves = cut_moves(&paths, passes, 5.0);
+            let mut at = (Vec2::new(0.0, 0.0), 5.0);
+            for m in &moves {
+                let (Move::Rapid { x, y, z } | Move::Linear { x, y, z }) = *m;
+                let to = Vec2::new(x, y);
+                if to != at.0 {
+                    let along = paths.iter().any(|p| p.windows(2).any(|w| (w[0], w[1]) == (at.0, to) || (w[1], w[0]) == (at.0, to)));
+                    let level = at.1 == z;
+                    assert!((at.1 >= 5.0 && z >= 5.0) || (along && level && matches!(m, Move::Linear { .. })), "{m:?} from {at:?}");
+                }
+                at = (to, z);
             }
-            at = (x, y, z);
+            assert!(at.1 >= 5.0, "the tool ends clear of the material: {moves:?}");
         }
-        assert!(at.2 >= 5.0, "the tool ends clear of the material: {moves:?}");
     }
 }
