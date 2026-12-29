@@ -8,6 +8,7 @@ mod dash_units;
 mod matchprop;
 mod rename;
 mod set;
+pub(in crate::cmd) mod text_font;
 pub(crate) mod xdata;
 
 pub use matchprop::MatchProps;
@@ -29,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
              <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
              mtext: style?, justify?, lineSpacing?, lineSpacingDistance?, lineSpacingStyle?: atLeast | exactly, positionX/Y/Z?, \
-             dimension: dimStyle?, textOverride?, textRotation?, textPositionX/Y?, prefix?, suffix?, altPrefix?, altSuffix?, dimScale?, precision?, \
+             dimension: dimStyle?, textOverride?, textRotation?, textPositionX/Y?, prefix?, suffix?, altPrefix?, altSuffix?, dimScale?, precision?, textFont?: font name, \
              layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
              refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
@@ -94,14 +95,14 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimstyle", "Dimension Style...", run_dimstyle)
             .menu(&["Format", "Dimension Style..."])
             .alias(&["d", "dst", "ddim"])
-            .params("{name, current?, <style fields or DIM* variables, e.g. arrowSize / DIMASZ, DIMTSZ, DIMBLK, DIMTAD, DIMLUNIT…>} → styles"),
+            .params("{name, current?, <style fields or DIM* variables, e.g. arrowSize / DIMASZ, DIMTSZ, DIMBLK, DIMTAD, DIMLUNIT…>, textFont?: font name (picks or makes the text style with it)} → styles"),
         CommandSpec::new("dimstyle.dimension", "Dimension Style...", run_dimstyle).menu(&["Dimension", "Dimension Style..."]).params("same as `dimstyle`"),
         CommandSpec::new("dimstyle.list", "List Dimension Styles", run_dimstyle_list).params("{name?} → styles (with all variables for `name`)").noundo(),
         CommandSpec::new("dimstyle.rename", "Rename Dimension Style", run_dimstyle_rename).params("{from, to}"),
         CommandSpec::new("dimstyle.delete", "Delete Dimension Style", run_dimstyle_delete).params("{name} (not Standard, the current style or one in use)"),
         CommandSpec::new("dimstyle.current", "Set Current Dimension Style", run_dimstyle_current).params("{name}"),
         CommandSpec::new("dimstyle.override", "Dimension Style Override", dim_override)
-            .params("{handles?, <style fields or DIM* variables: values>, clear?: bool} (per-dimension overrides)"),
+            .params("{handles?, <style fields or DIM* variables: values>, textFont?: font name, clear?: bool} (per-dimension overrides)"),
         CommandSpec::new("tablestyle", "Table Style...", run_tablestyle)
             .menu(&["Format", "Table Style..."])
             .alias(&["ts"])
@@ -768,6 +769,9 @@ fn run_dimstyle(s: &mut Session, p: &Value) -> Result<Value> {
     if s.doc()?.dim_style(&name).is_none() {
         super::dimstyle_cli::check_name(&name).map_err(|_| bad("dimstyle", "bad style name"))?;
     }
+    let d = s.doc()?;
+    let like = d.dim_style(&name).or_else(|| d.dim_style(&d.header.str("DIMSTYLE", "Standard"))).map(|st| st.text_style.clone());
+    let p = &text_font::resolve(s, "dimstyle", p, &like.unwrap_or_default())?;
     let d = s.doc_mut()?;
     // As it was (none for a new style), so dimensions are redrawn only when it changes.
     let before = d.dim_style(&name).cloned();
@@ -1000,6 +1004,7 @@ fn dim_overrides(p: &Value) -> Result<serde_json::Map<String, Value>> {
 /// locked layer, or outside the working set of a reference edited in place, is left as it is and
 /// counted in `locked`.
 pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
+    let p = &text_font::resolve_for_targets(s, "dimoverride", p)?;
     let all = targets(s, p)?;
     // A handle that names no object is an error here, as it was when every target was written to
     // (`split_dimensions` passes over what is no dimension, and would pass over this too).
