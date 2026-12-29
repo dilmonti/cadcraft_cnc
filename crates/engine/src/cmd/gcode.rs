@@ -1,7 +1,7 @@
 //! GCODE: the contours of model space as a G-code program for a milling machine
 //! ([`cadcraft_cam::program`]).
 
-use cadcraft_cam::program::{Cut, CutSide, program, unit_code};
+use cadcraft_cam::program::{Cut, CutSide, Direction, program, unit_code};
 use cadcraft_cam::tool::Tool;
 use serde_json::{Value, json};
 
@@ -12,7 +12,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("gcode", "Export G-Code...", run_gcode)
             .menu(&["File", "Export G-Code..."])
-            .params("{path? (else returns the program as text in `gcode`), units?: mm|cm|m|in|ft (default: the drawing's own; required when it has none), safeZ?: mm (default 5), side?: on|outside|inside (default on; outside keeps the part: round its outline and inside its holes), depth?: final depth in mm, 9 or -9 (default 1), step?: mm deeper each pass (default: one pass), tool?: number (default 1), diameter?: mm (default 6), rpm?: (default 12000), feed?: mm/min (default 800), plunge?: mm/min going down (default half of feed), cuts?: [{layer, side?, depth?, step?, tool?, diameter?, rpm?, feed?, plunge?}] (only these layers, in this order; what an entry leaves out comes from the values above, except side, which is on)} → {paths, path? | gcode, warnings?: what is left out and what to check before cutting}")
+            .params("{path? (else returns the program as text in `gcode`), units?: mm|cm|m|in|ft (default: the drawing's own; required when it has none), safeZ?: mm (default 5), side?: on|outside|inside (default on; outside keeps the part: round its outline and inside its holes), direction?: auto|cw|ccw (default auto; which way round closed contours are cut, seen from above), depth?: final depth in mm, 9 or -9 (default 1), step?: mm deeper each pass (default: one pass), tool?: number (default 1), diameter?: mm (default 6), rpm?: (default 12000), feed?: mm/min (default 800), plunge?: mm/min going down (default half of feed), cuts?: [{layer, side?, direction?, depth?, step?, tool?, diameter?, rpm?, feed?, plunge?}] (only these layers, in this order; what an entry leaves out comes from the values above, except side, which is on)} → {paths, path? | gcode, warnings?: what is left out and what to check before cutting}")
             .noundo(),
     ]
 }
@@ -78,11 +78,15 @@ fn cut(c: &Value, defaults: &Value, layer: Option<String>) -> Result<Cut> {
         None => CutSide::On,
         Some(v) => v.as_str().and_then(CutSide::parse).ok_or_else(|| bad("gcode", "`side` must be on, outside or inside"))?,
     };
+    let direction = match c.get("direction").filter(|v| !v.is_null()).or(defaults.get("direction").filter(|v| !v.is_null())) {
+        None => Direction::Auto,
+        Some(v) => v.as_str().and_then(Direction::parse).ok_or_else(|| bad("gcode", "`direction` must be auto, cw or ccw"))?,
+    };
     let mut tool = Tool::flat(whole("tool", 1)?, size("diameter")?.unwrap_or(6.0), whole("rpm", 12_000)?, size("feed")?.unwrap_or(800.0));
     if let Some(plunge) = size("plunge")? {
         tool.plunge_rate = plunge;
     }
-    Ok(Cut { layer, tool, side, depth, step: size("step")? })
+    Ok(Cut { layer, tool, side, direction, depth, step: size("step")? })
 }
 
 #[cfg(test)]
@@ -103,6 +107,12 @@ mod tests {
         assert_eq!(depths(&r), ["3.000", "6.000", "9.000"]);
         let r = s.execute("gcode", &json!({ "units": "mm", "depth": -9, "step": 3, "cuts": [{ "layer": "0", "depth": 4 }] })).unwrap();
         assert_eq!(depths(&r), ["3.000", "4.000"]);
+        // The other way round is the other arc code, and only that one.
+        for (direction, code, other) in [("cw", "G02", "G03"), ("ccw", "G03", "G02")] {
+            let r = s.execute("gcode", &json!({ "units": "mm", "direction": direction })).unwrap();
+            let text = r["gcode"].as_str().unwrap();
+            assert!(text.contains(code) && !text.contains(other), "{text}");
+        }
         assert!(s.execute("gcode", &json!({ "units": "mm", "cuts": [] })).is_err());
         assert!(s.execute("gcode", &json!({ "units": "mm", "side": "left" })).is_err());
     }

@@ -116,10 +116,14 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let tools: Vec<MillTool> = st.rows.iter().map(|r| r.tool.clone()).collect();
     let why = problem(&tools);
     let (mut save, mut cancel) = (false, false);
-    egui::Window::new(crate::tl!("Milling Tools")).id(egui::Id::unique("cc_mill_tools")).open(open).collapsible(false).resizable(true).show(
-        ctx,
-        |ui| {
-            egui::ScrollArea::both().max_height(320.0).show(ui, |ui| table(ui, &mut st.rows));
+    egui::Window::new(crate::tl!("Milling Tools"))
+        .id(egui::Id::unique("cc_mill_tools_list"))
+        .open(open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width((ctx.content_rect().width() - 40.0).clamp(200.0, 900.0))
+        .show(ctx, |ui| {
+            egui::ScrollArea::both().max_height((ctx.content_rect().height() - 260.0).max(120.0)).show(ui, |ui| table(ui, &mut st.rows));
             if ui.button(crate::tl!("Add Tool")).clicked() {
                 let free = (1..).find(|n| tools.iter().all(|t| t.number != *n)).unwrap_or(1);
                 st.rows.push(Row { was: None, tool: MillTool::numbered(free) });
@@ -133,8 +137,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 save = ui.add_enabled(why.is_none(), egui::Button::new(crate::tl!("Save"))).clicked();
                 cancel = ui.button(crate::tl!("Cancel")).clicked();
             });
-        },
-    );
+        });
     cancel |= crate::framework::escape_pressed(ctx);
     if save && !cancel {
         match app.run("ui.milltools", json!({ "tools": tools })) {

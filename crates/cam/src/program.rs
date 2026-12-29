@@ -40,6 +40,54 @@ impl CutSide {
     }
 }
 
+/// Which way round the tool goes along closed contours, seen from above.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Direction {
+    /// As drawn on the line; beside it, with the material on the tool's left.
+    #[default]
+    Auto,
+    Clockwise,
+    Counterclockwise,
+}
+
+impl Direction {
+    pub const ALL: [Direction; 3] = [Direction::Auto, Direction::Clockwise, Direction::Counterclockwise];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Direction::Auto => "auto",
+            Direction::Clockwise => "cw",
+            Direction::Counterclockwise => "ccw",
+        }
+    }
+    pub fn parse(name: &str) -> Option<Direction> {
+        Self::ALL.into_iter().find(|d| d.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Turn the closed ones of `paths` this way round; how many open ones have no way round.
+    fn apply(self, paths: &mut [Vec<Vec2>]) -> usize {
+        if self == Direction::Auto {
+            return 0;
+        }
+        let mut open = 0;
+        for p in paths {
+            if p.first() != p.last() {
+                open += 1;
+            } else if (turn(p) > 0.0) != (self == Direction::Counterclockwise) {
+                p.reverse();
+            }
+        }
+        open
+    }
+}
+
+/// Twice the area inside a closed path, positive when it goes counterclockwise.
+fn turn(path: &[Vec2]) -> f64 {
+    // From its own start, so a path far from the origin loses no precision.
+    let Some(o) = path.first() else { return 0.0 };
+    path.iter().zip(path.iter().skip(1)).map(|(a, b)| (*a - *o).cross(*b - *o)).sum()
+}
+
 /// The `$INSUNITS` code of the unit called `name`: mm, cm, m, in or ft.
 pub fn unit_code(name: &str) -> Option<i64> {
     match name.trim().to_ascii_lowercase().as_str() {
@@ -64,6 +112,7 @@ pub struct Cut {
     pub layer: Option<String>,
     pub tool: Tool,
     pub side: CutSide,
+    pub direction: Direction,
     /// The final depth below Z 0, in mm.
     pub depth: f64,
     /// How much deeper each pass goes, in mm; `None`: one pass.
@@ -173,7 +222,11 @@ fn cut_paths(d: &Drawing, scale: f64, cut: &Cut, notes: &mut Vec<String>) -> Res
     if found.paths.is_empty() {
         return Err(ProgramError::NoContours(place));
     }
-    let chords = tool_paths(cut, join_ends(found.paths), place, notes)?;
+    let mut chords = tool_paths(cut, join_ends(found.paths), place.clone(), notes)?;
+    let open = cut.direction.apply(&mut chords);
+    if open > 0 {
+        notes.push(format!("{place}open contours, cut as drawn whatever the direction asked for: {open}"));
+    }
     Ok(chords.iter().filter_map(|p| Path::fit(p)).collect())
 }
 
@@ -233,5 +286,22 @@ fn note_other_layers(d: &Drawing, cuts: &[Cut], notes: &mut Vec<String>) {
     let left: BTreeSet<&str> = d.model.iter().map(|e| e.common.layer.as_str()).filter(|l| !cut(l)).collect();
     if !left.is_empty() {
         notes.push(format!("layers not cut: {}", left.into_iter().collect::<Vec<_>>().join(", ")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_paths_turn_the_way_asked_for_and_open_ones_stay() {
+        let square = vec![Vec2::new(0.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 5.0), Vec2::new(0.0, 5.0), Vec2::new(0.0, 0.0)];
+        let back: Vec<Vec2> = square.iter().rev().copied().collect();
+        let open = square[..3].to_vec();
+        for (direction, want) in [(Direction::Counterclockwise, &square), (Direction::Clockwise, &back)] {
+            let mut paths = [square.clone(), back.clone(), open.clone()];
+            assert_eq!(direction.apply(&mut paths), 1);
+            assert_eq!(paths, [want.clone(), want.clone(), open.clone()]);
+        }
     }
 }

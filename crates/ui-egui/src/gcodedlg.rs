@@ -2,7 +2,7 @@
 //! layer, then write the program with the registered GCODE command.
 
 use cadcraft_cam::contour::cuttable_layers;
-use cadcraft_cam::program::{self, CutSide, has_units, unit_code};
+use cadcraft_cam::program::{self, CutSide, Direction, has_units, unit_code};
 use cadcraft_cam::tool::Tool;
 use cadcraft_engine::doc::Space;
 use cadcraft_geom::{Bounds2, Vec2};
@@ -21,6 +21,7 @@ const UNITS: [&str; 5] = ["mm", "cm", "m", "in", "ft"];
 #[derive(Clone, PartialEq)]
 struct Cut {
     side: CutSide,
+    direction: Direction,
     /// The number of a tool of the library.
     tool: Option<u32>,
     /// As a Z: below 0.
@@ -72,7 +73,7 @@ pub(super) struct State {
 pub(super) fn open(app: &mut CadApp) {
     let Ok(st) = app.session.state() else { return };
     let d = st.shown_drawing();
-    let first = Cut { side: CutSide::On, tool: app.ui.mill_tools.first().map(|t| t.number), depth: -1.0, step: 1.0 };
+    let first = Cut { side: CutSide::On, direction: Direction::Auto, tool: app.ui.mill_tools.first().map(|t| t.number), depth: -1.0, step: 1.0 };
     let layers = cuttable_layers(&d).into_iter().map(|name| Layer { name, on: true, cut: first.clone() }).collect();
     let declares_units = has_units(&d);
     app.gcode_dlg = Some(State {
@@ -96,7 +97,7 @@ impl State {
     /// The parameters of the GCODE command, but for the file.
     fn params(&self, tools: &[MillTool]) -> Value {
         let cut = |c: &Cut| {
-            let mut v = json!({ "side": c.side.name(), "depth": c.depth, "step": c.step });
+            let mut v = json!({ "side": c.side.name(), "direction": c.direction.name(), "depth": c.depth, "step": c.step });
             if let Some(t) = tool_of(c, tools) {
                 v["tool"] = json!(t.number);
                 v["diameter"] = json!(t.diameter);
@@ -159,6 +160,7 @@ impl State {
             layer: of.2.clone(),
             tool: Tool::flat(t.number, t.diameter, t.rpm, t.feed),
             side: c.side,
+            direction: c.direction,
             depth: c.depth.abs(),
             step: Some(c.step),
         };
@@ -205,7 +207,11 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
     let (mut export, mut close, mut edit_tools, mut view) = (false, false, false, false);
     let tools = app.ui.mill_tools.clone();
-    egui::Window::new(crate::tl!("Export G-Code")).id(egui::Id::unique("cc_gcode")).open(open).collapsible(false).resizable(true).show(ctx, |ui| {
+    let screen = ctx.content_rect();
+    // Wide enough for every column, as far as the screen goes.
+    let width = (screen.width() - 40.0).clamp(200.0, 1040.0);
+    let window = egui::Window::new(crate::tl!("Export G-Code")).id(egui::Id::unique("cc_gcode_export")).open(open);
+    window.collapsible(false).resizable(true).default_width(width).show(ctx, |ui| {
         ui.horizontal(|ui| {
             let label = ui.label(crate::tl!("Drawing units"));
             let own = if st.declares_units { crate::tl!("As in the drawing") } else { crate::tl!("(select)") };
@@ -232,7 +238,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.radio_value(&mut st.by_layer, true, crate::tl!("By layer"));
         });
         ui.separator();
-        egui::ScrollArea::both().max_height(320.0).show(ui, |ui| cuts_table(ui, &mut st, &tools));
+        egui::ScrollArea::both().max_height((screen.height() - 360.0).max(120.0)).show(ui, |ui| cuts_table(ui, &mut st, &tools));
         if let Some(Preview { paths: Err(why), .. }) = &st.preview {
             ui.colored_label(Tokens::get().warn, crate::tf!("No path to show: {why}", why = why));
         }
@@ -309,8 +315,15 @@ impl Code {
 fn code_window(ctx: &egui::Context, code: &mut Option<Code>, params: &Value) {
     let Some(c) = code else { return };
     let mut open = true;
-    let window = egui::Window::new(crate::tl!("G-Code")).id(egui::Id::unique("cc_gcode_text")).open(&mut open);
-    window.collapsible(false).resizable(true).default_size([460.0, 420.0]).show(ctx, |ui| {
+    let window = egui::Window::new(crate::tl!("G-Code")).id(egui::Id::unique("cc_gcode_program")).open(&mut open);
+    // As wide as the longest line and as tall as the screen allows.
+    let screen = ctx.content_rect();
+    let font = egui::TextStyle::Monospace.resolve(&ctx.global_style());
+    let letter = ctx.fonts_mut(|f| f.glyph_width(&font, 'M'));
+    let longest = c.lines.iter().map(|l| l.len()).max().unwrap_or(0) as f32;
+    let size = vec2((longest * letter + 60.0).clamp(420.0, (screen.width() - 40.0).max(420.0)), (screen.height() - 120.0).max(200.0));
+    let at = pos2((screen.right() - size.x - 30.0).max(screen.left()), screen.top() + 40.0);
+    window.collapsible(false).resizable(true).default_size(size).default_pos(at).show(ctx, |ui| {
         ui.horizontal(|ui| {
             if ui.button(crate::tl!("Copy")).clicked() {
                 ui.ctx().copy_text(c.text.clone());
@@ -339,7 +352,9 @@ fn cuts_table(ui: &mut egui::Ui, st: &mut State, tools: &[MillTool]) {
     let mut up = None;
     egui::Grid::new("cc_gcode_cuts").striped(true).spacing([10.0, 6.0]).show(ui, |ui| {
         ui.strong(if st.by_layer { crate::tl!("Layer") } else { crate::tl!("Path") });
-        for title in [crate::tl!("Side"), crate::tl!("Tool"), crate::tl!("Final depth Z (mm)"), crate::tl!("Step per pass (mm)")] {
+        for title in
+            [crate::tl!("Side"), crate::tl!("Direction"), crate::tl!("Tool"), crate::tl!("Final depth Z (mm)"), crate::tl!("Step per pass (mm)")]
+        {
             ui.strong(title);
         }
         ui.end_row();
@@ -381,6 +396,14 @@ fn side_label(side: CutSide) -> &'static str {
     }
 }
 
+fn direction_label(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Auto => crate::tl!("Automatic"),
+        Direction::Clockwise => crate::tl!("Clockwise"),
+        Direction::Counterclockwise => crate::tl!("Counterclockwise"),
+    }
+}
+
 /// The controls of one cut, a grid cell each; `layer` tells the rows apart.
 fn cut_row(ui: &mut egui::Ui, layer: &str, c: &mut Cut, tools: &[MillTool]) {
     // A screen reader hears the column and the layer, which the grid only shows by place.
@@ -394,6 +417,13 @@ fn cut_row(ui: &mut egui::Ui, layer: &str, c: &mut Cut, tools: &[MillTool]) {
         }
     });
     name(ui, &r.response, crate::tl!("Side"));
+    let r = egui::ComboBox::from_id_salt(("cc_gcode_direction", layer)).width(130.0).selected_text(direction_label(c.direction));
+    let r = r.show_ui(ui, |ui| {
+        for direction in Direction::ALL {
+            ui.selectable_value(&mut c.direction, direction, direction_label(direction));
+        }
+    });
+    name(ui, &r.response, crate::tl!("Direction"));
     let chosen = tool_of(c, tools).map_or_else(|| crate::tl!("(select)").to_string(), MillTool::label);
     let r = egui::ComboBox::from_id_salt(("cc_gcode_tool", layer)).width(220.0).selected_text(chosen).show_ui(ui, |ui| {
         for t in tools {

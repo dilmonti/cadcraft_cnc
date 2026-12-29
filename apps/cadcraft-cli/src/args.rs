@@ -105,6 +105,9 @@ pub(crate) struct GcodeArgs {
     /// Which side of the contours the tool runs on
     #[arg(long, value_enum, default_value_t = CutSide::On, conflicts_with = "op")]
     pub(crate) side: CutSide,
+    /// Which way round closed contours are cut, seen from above
+    #[arg(long, value_enum, default_value_t = CutDirection::Auto)]
+    pub(crate) direction: CutDirection,
     /// Final depth of the cut below Z 0 in mm; 9 and -9 are the same
     #[arg(long, default_value_t = 1.0, value_parser = depth, allow_negative_numbers = true)]
     pub(crate) depth: f64,
@@ -114,7 +117,7 @@ pub(crate) struct GcodeArgs {
     /// A tool: its number in the machine and its diameter in mm; repeat for more
     #[arg(long, value_name = "N=DIAMETER", action = ArgAction::Append, value_parser = tool_def, conflicts_with = "tool_diameter")]
     pub(crate) tool: Vec<(u32, f64)>,
-    /// Cut only this layer, with its own tool=N, side=on|outside|inside, depth=, step=, rpm= and feed=; repeat for more, cut in the order given.
+    /// Cut only this layer, with its own tool=N, side=on|outside|inside, direction=auto|cw|ccw, depth=, step=, rpm= and feed=; repeat for more, cut in the order given.
     /// What it leaves out comes from the other options, and side is `on`
     #[arg(long, value_name = "LAYER[,KEY=VALUE...]", action = ArgAction::Append, value_parser = layer_op)]
     pub(crate) op: Vec<LayerOp>,
@@ -145,12 +148,23 @@ impl From<CutSide> for cadcraft_cam::program::CutSide {
     }
 }
 
+impl From<CutDirection> for cadcraft_cam::program::Direction {
+    fn from(direction: CutDirection) -> Self {
+        match direction {
+            CutDirection::Auto => Self::Auto,
+            CutDirection::Cw => Self::Clockwise,
+            CutDirection::Ccw => Self::Counterclockwise,
+        }
+    }
+}
+
 /// `gcode --op`: how to cut one layer. What is `None` comes from the command's other options.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayerOp {
     pub(crate) layer: String,
     pub(crate) tool: Option<u32>,
     pub(crate) side: CutSide,
+    pub(crate) direction: Option<CutDirection>,
     pub(crate) depth: Option<f64>,
     pub(crate) step: Option<f64>,
     pub(crate) rpm: Option<u32>,
@@ -161,13 +175,14 @@ fn layer_op(v: &str) -> Result<LayerOp, ValueError> {
     // DXF layer names hold no comma or equals sign.
     let mut parts = v.split(',').map(str::trim);
     let layer = parts.next().filter(|l| !l.is_empty() && !l.contains('=')).ok_or_else(|| ValueError::OpLayer(v.to_string()))?;
-    let mut op = LayerOp { layer: layer.to_string(), tool: None, side: CutSide::On, depth: None, step: None, rpm: None, feed: None };
+    let mut op = LayerOp { layer: layer.to_string(), tool: None, side: CutSide::On, direction: None, depth: None, step: None, rpm: None, feed: None };
     for part in parts {
         let wrong = || ValueError::OpKey(part.to_string());
         let (key, value) = part.split_once('=').ok_or_else(wrong)?;
         match key {
             "tool" => op.tool = Some(value.parse().map_err(|_| wrong())?),
             "side" => op.side = CutSide::from_str(value, true).map_err(|_| wrong())?,
+            "direction" => op.direction = Some(CutDirection::from_str(value, true).map_err(|_| wrong())?),
             "depth" => op.depth = Some(depth(value)?),
             "step" => op.step = Some(positive(value)?),
             "rpm" => op.rpm = Some(value.parse().map_err(|_| wrong())?),
@@ -200,6 +215,17 @@ pub(crate) enum CutSide {
     Outside,
     /// Cut an opening: inside its outline and round its islands, at the drawn size
     Inside,
+}
+
+/// `gcode --direction`.
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub(crate) enum CutDirection {
+    /// As drawn on the line; beside it, with the material on the tool's left
+    Auto,
+    /// Clockwise
+    Cw,
+    /// Counterclockwise
+    Ccw,
 }
 
 /// `gcode --units`.
@@ -653,7 +679,7 @@ pub(crate) enum ValueError {
     Tool(String),
     #[error("expected a layer name first, such as HOLES,tool=2, got `{0}`")]
     OpLayer(String),
-    #[error("expected tool=N, side=on|outside|inside, depth=MM, step=MM, rpm=N or feed=N, got `{0}`")]
+    #[error("expected tool=N, side=on|outside|inside, direction=auto|cw|ccw, depth=MM, step=MM, rpm=N or feed=N, got `{0}`")]
     OpKey(String),
     #[error("expected one of launch, headless, error, got `{0}`")]
     WhenClosed(String),

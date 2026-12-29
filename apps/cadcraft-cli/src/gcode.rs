@@ -43,7 +43,7 @@ fn cuts(args: &GcodeArgs) -> Result<Vec<Cut>> {
             return usage(format!("--tool gives tool {n} twice"));
         }
     }
-    let every_layer = LayerOp { layer: String::new(), tool: None, side: args.side, depth: None, step: None, rpm: None, feed: None };
+    let every_layer = LayerOp { layer: String::new(), tool: None, side: args.side, direction: None, depth: None, step: None, rpm: None, feed: None };
     let ops = if args.op.is_empty() { std::slice::from_ref(&every_layer) } else { &args.op };
     let mut out = Vec::new();
     for op in ops {
@@ -61,6 +61,7 @@ fn cuts(args: &GcodeArgs) -> Result<Vec<Cut>> {
             layer: (!args.op.is_empty()).then(|| op.layer.clone()),
             tool: Tool::flat(number, diameter, op.rpm.unwrap_or(args.rpm), op.feed.unwrap_or(args.feed)),
             side: op.side.into(),
+            direction: op.direction.unwrap_or(args.direction).into(),
             depth: op.depth.unwrap_or(args.depth),
             step: op.step.or(args.step),
         });
