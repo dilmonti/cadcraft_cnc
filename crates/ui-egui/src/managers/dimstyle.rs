@@ -6,11 +6,15 @@
 
 use std::hash::{Hash, Hasher};
 
-use cadcraft_engine::doc::{DimStyle, Drawing, EntityKind};
-use cadcraft_engine::properties::{DIM_PROPS, DimProp, DimPropKind, basic_fonts, dim_options, dim_value, font_family, join_post, split_post};
+use cadcraft_color::Color;
+use cadcraft_engine::doc::{DimStyle, Drawing, EntityKind, Lineweight};
+use cadcraft_engine::properties::{Choice, DIM_PROPS, DimProp, DimPropKind, dim_options, dim_prop, dim_value, join_post, split_post};
+use cadcraft_geom::Vec2;
+use cadcraft_render::{Arrowhead, arrowhead};
 use egui::{RichText, vec2};
 use serde_json::{Map, Value, json};
 
+use super::textstyle;
 use crate::CadApp;
 use crate::parametric::expr_field;
 use crate::theme::Tokens;
@@ -32,9 +36,6 @@ fn tab_label(i: usize) -> &'static str {
         _ => crate::tl!("Tolerances"),
     }
 }
-
-/// The key of a font picked for the text, which is no variable of the style itself.
-const TEXT_FONT: &str = "textFont";
 
 #[derive(Clone, Default, PartialEq)]
 enum Page {
@@ -69,6 +70,12 @@ struct State {
     target: Target,
     values: Map<String, Value>,
     original: Map<String, Value>,
+    /// The size a center mark gets when it is turned on again.
+    center_size: f64,
+    /// The overall scale used again when dimensions stop scaling to the layout (DIMSCALE 0).
+    overall_scale: f64,
+    /// The text styles are open over the editing page.
+    text_styles: bool,
     tab: usize,
     compare_with: String,
     /// (style, new name) while renaming.
@@ -82,29 +89,14 @@ struct State {
     doc: u64,
 }
 
-/// The tab a variable is edited on.
+/// The tab a variable is edited on, of those that list their variables (the first four lay
+/// out their own).
 fn tab_of(p: &DimProp) -> usize {
     match p.group {
-        "Lines & Arrows" => {
-            let symbol = matches!(
-                p.field,
-                "arrowBlock"
-                    | "arrowBlock1"
-                    | "arrowBlock2"
-                    | "leaderArrowBlock"
-                    | "arrowSize"
-                    | "tickSize"
-                    | "centerMark"
-                    | "arcSymbol"
-                    | "jogAngle"
-            );
-            usize::from(symbol)
-        }
-        "Text" => 2,
-        "Fit" => 3,
         "Primary Units" => 4,
         "Alternate Units" => 5,
-        _ => 6,
+        "Tolerances" => 6,
+        _ => 0,
     }
 }
 
@@ -139,6 +131,11 @@ fn in_use(d: &Drawing) -> Vec<String> {
     out
 }
 
+/// Whether the text styles are open over this dialog: they have one draft, edited in one place.
+pub(super) fn edits_text_styles(app: &CadApp, ctx: &egui::Context) -> bool {
+    app.ui.dialog.as_deref() == Some("dimstyle") && super::temp::<State>(ctx, STATE).is_some_and(|st| st.text_styles)
+}
+
 pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> super::Action {
     let Ok(d) = app.session.doc() else {
         super::no_drawing(ctx, crate::tl!("Dimension Style Manager"), open);
@@ -159,6 +156,8 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         st.selected = current.clone();
     }
     let mut actions: Vec<(&'static str, Value)> = Vec::new();
+    // Asked to close from outside (⌘W): the text styles close first.
+    let mut text_styles_open = if st.text_styles { std::mem::replace(open, true) } else { true };
     let title = match (&st.page, &st.target) {
         (Page::List, _) => crate::tl!("Dimension Style Manager").to_string(),
         (Page::New, _) => crate::tl!("Create New Dimension Style").to_string(),
@@ -176,6 +175,17 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
             Page::Compare => compare_page(ui, d, &mut st, &current, &overrides),
         },
     );
+    if st.text_styles {
+        // Over this window, which keeps its edits and takes no input meanwhile. What is applied
+        // there shows in the preview here at once.
+        textstyle::dialog(app, ctx, &mut text_styles_open);
+        if text_styles_open {
+            let layer = textstyle::window_layer();
+            ctx.move_to_top(layer);
+            ctx.memory_mut(|m| m.set_modal_layer(layer));
+        }
+        st.text_styles = text_styles_open;
+    }
     // Errors are echoed on the command line by `run`; a failed step stops the rest. A value the
     // command left out (`ignored`, such as a text height of 0) counts as refused too, so the page
     // stays open with the edits and says which values were not taken.
@@ -333,7 +343,7 @@ fn list_page(
                 crate::tf!("Preview of: {style}", style = st.selected)
             };
             ui.label(RichText::new(label).strong());
-            preview(ui, d, &shown, None, vec2(320.0, 240.0));
+            preview(ui, d, &shown, vec2(320.0, 240.0));
             ui.label(RichText::new(crate::tl!("Description")).strong());
             ui.label(description(d, &st.selected, current, overrides));
         });
@@ -391,6 +401,10 @@ fn start_edit(st: &mut State, name: String, target: Target, values: Map<String, 
     st.editing = name;
     st.target = target;
     st.original = values.clone();
+    let number = |field: &str| values.get(field).and_then(Value::as_f64).map(f64::abs).filter(|v| *v > 0.0);
+    // Without a mark, half an arrowhead, as in the default style.
+    st.center_size = number("centerMark").or_else(|| number("arrowSize").map(|a| a / 2.0)).unwrap_or(DimStyle::default().center_mark);
+    st.overall_scale = number("scale").unwrap_or(1.0);
     st.values = values;
     st.page = Page::Edit;
 }
@@ -475,25 +489,41 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, actions: &mut Vec<(
         }
     });
     ui.separator();
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(360.0);
-            egui::ScrollArea::vertical().id_salt(("dimstyle_tab", st.tab)).max_height(330.0).auto_shrink([false, true]).show(ui, |ui| {
-                egui::Grid::new(("dimstyle_fields", st.tab)).num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                    fields(ui, d, st);
+    if st.tab == 0 {
+        lines_tab(ui, d, st);
+    } else if st.tab == 1 {
+        symbols_tab(ui, d, st);
+    } else if st.tab == 2 {
+        text_tab(ui, d, st);
+    } else if st.tab == 3 {
+        fit_tab(ui, d, st);
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(360.0);
+                egui::ScrollArea::vertical().id_salt(("dimstyle_tab", st.tab)).max_height(330.0).auto_shrink([false, true]).show(ui, |ui| {
+                    egui::Grid::new(("dimstyle_fields", st.tab)).num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+                        fields(ui, d, st);
+                    });
                 });
             });
+            ui.vertical(|ui| {
+                edited_preview(ui, d, st, PREVIEW);
+            });
         });
-        ui.vertical(|ui| {
-            let font = st.values.get(TEXT_FONT).and_then(Value::as_str);
-            preview(ui, d, &from_json(&st.values), font, vec2(300.0, 225.0));
-        });
-    });
-    ui.separator();
+    }
     if let Some(e) = &st.error {
         ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
     }
-    ui.horizontal(|ui| {
+    // OK and Cancel stay in the window's bottom right corner, also on a tab with few fields.
+    let row = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y);
+    let footer = 6.0 + 2.0 * ui.spacing().item_spacing.y + row;
+    ui.add_space((ui.available_height() - footer).max(0.0));
+    ui.separator();
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), row), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if ui.button(crate::tl!("Cancel")).clicked() {
+            st.page = Page::List;
+        }
         if ui.button(crate::tl!("OK")).clicked() {
             let changed: Map<String, Value> = st
                 .values
@@ -527,24 +557,491 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, actions: &mut Vec<(
             }
             st.after_ok = Some(if st.target == Target::Override { OVERRIDES.into() } else { st.editing.clone() });
         }
-        if ui.button(crate::tl!("Cancel")).clicked() {
-            st.page = Page::List;
+    });
+}
+
+/// The size of the preview beside the settings.
+const PREVIEW: egui::Vec2 = vec2(300.0, 225.0);
+
+/// The preview of the settings being edited.
+fn edited_preview(ui: &mut egui::Ui, d: &Drawing, st: &State, size: egui::Vec2) {
+    preview(ui, d, &from_json(&st.values), size);
+}
+
+/// The Lines tab: the dimension line's settings beside the preview, and the extension lines'
+/// in two columns under both, so every control shows without scrolling.
+fn lines_tab(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
+    ui.horizontal_top(|ui| {
+        group(ui, crate::tl!("Dimension lines"), |ui| {
+            rows(
+                ui,
+                d,
+                st,
+                &[
+                    ("dimLineColor", crate::tl!("Color")),
+                    ("dimLinetype", crate::tl!("Linetype")),
+                    ("dimLineweight", crate::tl!("Lineweight")),
+                    ("dimLineExtend", crate::tl!("Extend past ticks")),
+                    ("baselineSpacing", crate::tl!("Baseline spacing")),
+                ],
+            );
+            ui.horizontal(|ui| {
+                ui.label(crate::tl!("Suppress"));
+                check(ui, st, "suppressDim1", crate::tl!("Dim line 1"));
+                check(ui, st, "suppressDim2", crate::tl!("Dim line 2"));
+            });
+        });
+        edited_preview(ui, d, st, PREVIEW);
+    });
+    group(ui, crate::tl!("Extension lines"), |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                rows(
+                    ui,
+                    d,
+                    st,
+                    &[
+                        ("extLineColor", crate::tl!("Color")),
+                        ("extLinetype1", crate::tl!("Ext line 1 linetype")),
+                        ("extLinetype2", crate::tl!("Ext line 2 linetype")),
+                        ("extLineweight", crate::tl!("Lineweight")),
+                    ],
+                );
+                ui.horizontal(|ui| {
+                    ui.label(crate::tl!("Suppress"));
+                    check(ui, st, "suppressExt1", crate::tl!("Ext line 1"));
+                    check(ui, st, "suppressExt2", crate::tl!("Ext line 2"));
+                });
+            });
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                rows(ui, d, st, &[("extExtend", crate::tl!("Extend past dimension line")), ("extOffset", crate::tl!("Offset from origin"))]);
+                check(ui, st, "fixedExt", crate::tl!("Fixed-length extension lines"));
+                rows(ui, d, st, &[("fixedExtLength", crate::tl!("Length"))]);
+            });
+        });
+    });
+}
+
+/// The Symbols and Arrows tab: two columns of groups, each as tall as it needs, with the preview
+/// at the top of the right one.
+fn symbols_tab(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
+    let width = column_width(ui);
+    ui.horizontal_top(|ui| {
+        let column = ui.vertical(|ui| {
+            ui.set_width(width);
+            let arrowheads = wide_group(ui, crate::tl!("Arrowheads"), |ui| {
+                rows(
+                    ui,
+                    d,
+                    st,
+                    &[
+                        ("arrowBlock1", crate::tl!("Arrow 1")),
+                        ("arrowBlock2", crate::tl!("Arrow 2")),
+                        ("leaderArrowBlock", crate::tl!("Leader arrow")),
+                        ("arrowSize", crate::tl!("Arrow size")),
+                    ],
+                );
+            });
+            wide_group(ui, crate::tl!("Center marks"), |ui| center_marks(ui, d, st));
+            wide_group(ui, crate::tl!("Dimension break"), |ui| {
+                let label = ui.add_enabled(false, egui::Label::new(crate::tl!("Break size")));
+                let size = cadcraft_engine::units::format_distance(0.125, d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4));
+                fixed_field(ui, label.id, size, crate::tl!("Styles don't keep a break size yet: DIMBREAK uses this one, or the size given to it."));
+            });
+            arrowheads.top()
+        });
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            // Level with the edge of the first group, which runs through the middle of its title.
+            ui.add_space(column.inner - ui.cursor().top());
+            edited_preview(ui, d, st, vec2(width, 180.0));
+            wide_group(ui, crate::tl!("Arc length symbol"), |ui| {
+                let cur = st.values.get("arcSymbol").and_then(Value::as_i64).unwrap_or(0);
+                let choices = [(0, crate::tl!("Preceding dimension text")), (1, crate::tl!("Above dimension text")), (2, crate::tl!("None"))];
+                radio_group(ui, crate::tl!("Arc length symbol"), |ui| {
+                    for (v, label) in choices {
+                        if ui.radio(v == cur, label).clicked() {
+                            st.values.insert("arcSymbol".into(), json!(v));
+                        }
+                    }
+                });
+            });
+            wide_group(ui, crate::tl!("Radius jog dimension"), |ui| rows(ui, d, st, &[("jogAngle", crate::tl!("Jog angle"))]));
+            wide_group(ui, crate::tl!("Linear jog dimension"), |ui| {
+                let label = ui.add_enabled(false, egui::Label::new(crate::tl!("Jog height factor")));
+                ui.horizontal(|ui| {
+                    fixed_field(ui, label.id, "1.5".into(), crate::tl!("Styles don't keep a jog height yet: every jog is drawn with this one."));
+                    ui.add_enabled(false, egui::Label::new(crate::tl!("* Text height")));
+                });
+            });
+        });
+    });
+}
+
+/// The width of each of two columns side by side.
+fn column_width(ui: &egui::Ui) -> f32 {
+    ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).floor().max(300.0)
+}
+
+/// The Text tab: the text's look and place in the left column, the preview and the alignment in
+/// the right one, which ends level with the left.
+fn text_tab(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
+    let width = column_width(ui);
+    ui.horizontal_top(|ui| {
+        let (top, bottom) = ui
+            .vertical(|ui| {
+                ui.set_width(width);
+                let appearance = wide_group(ui, crate::tl!("Text appearance"), |ui| {
+                    egui::Grid::new("dimstyle_text_appearance").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+                        let prop = |ui: &mut egui::Ui, st: &mut State, field: &str, label: &str| {
+                            if let Some(p) = dim_prop(field) {
+                                row(ui, d, st, p, label);
+                            }
+                        };
+                        prop(ui, st, "textStyle", crate::tl!("Text style"));
+                        prop(ui, st, "textColor", crate::tl!("Text color"));
+                        fill_row(ui, st);
+                        prop(ui, st, "textHeight", crate::tl!("Text height"));
+                        prop(ui, st, "tolScale", crate::tl!("Fraction height scale"));
+                    });
+                    frame_check(ui, st);
+                });
+                let placement = wide_group(ui, crate::tl!("Text placement"), |ui| {
+                    rows(
+                        ui,
+                        d,
+                        st,
+                        &[
+                            ("textAbove", crate::tl!("Vertical")),
+                            ("textJust", crate::tl!("Horizontal")),
+                            ("textGap", crate::tl!("Offset from dim line")),
+                        ],
+                    );
+                });
+                (appearance.top(), placement.bottom())
+            })
+            .inner;
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.add_space(top - ui.cursor().top());
+            // The preview takes what the title and the three buttons leave; the group then
+            // stretches over the rest.
+            let spacing = ui.spacing();
+            let alignment = 4.0 * (spacing.interact_size.y + spacing.item_spacing.y) + 16.0;
+            edited_preview(ui, d, st, vec2(width, (bottom - top - alignment).floor().max(120.0)));
+            wide_group(ui, crate::tl!("Text alignment"), |ui| {
+                ui.set_min_height(bottom - f32::from(GROUP_MARGIN.bottom) - ui.cursor().top());
+                let on = |field: &str| st.values.get(field).and_then(Value::as_bool).unwrap_or(false);
+                // Level or along the dimension line (DIMTIH, DIMTOH): between the extension lines,
+                // and outside them.
+                let cur = (on("textInsideHorizontal"), on("textOutsideHorizontal"));
+                let choices = [
+                    ((true, true), crate::tl!("Horizontal")),
+                    ((false, false), crate::tl!("Aligned with dimension line")),
+                    ((false, true), crate::tl!("ISO standard")),
+                ];
+                radio_group(ui, crate::tl!("Text alignment"), |ui| {
+                    for (v, label) in choices {
+                        if ui.radio(v == cur, label).clicked() {
+                            st.values.insert("textInsideHorizontal".into(), json!(v.0));
+                            st.values.insert("textOutsideHorizontal".into(), json!(v.1));
+                        }
+                    }
+                });
+            });
+        });
+    });
+}
+
+/// The Fit tab: what moves when text and arrows don't fit, and where, in the left column; the
+/// preview, the scale and the fine tuning in the right one, which ends level with the left.
+fn fit_tab(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
+    let width = column_width(ui);
+    ui.horizontal_top(|ui| {
+        let (top, bottom) = ui
+            .vertical(|ui| {
+                ui.set_width(width);
+                let options = wide_group(ui, crate::tl!("Fit options"), |ui| fit_options(ui, st));
+                let placement = wide_group(ui, crate::tl!("Text placement"), |ui| {
+                    ui.label(crate::tl!("When text is not in the default position, place it:"));
+                    let cur = st.values.get("textMove").and_then(Value::as_i64).unwrap_or(0);
+                    let choices = [
+                        (0, crate::tl!("Beside the dimension line")),
+                        (1, crate::tl!("Over dimension line, with leader")),
+                        (2, crate::tl!("Over dimension line, without leader")),
+                    ];
+                    radio_group(ui, crate::tl!("Text placement"), |ui| {
+                        for (v, label) in choices {
+                            if ui.radio(v == cur, label).clicked() {
+                                st.values.insert("textMove".into(), json!(v));
+                            }
+                        }
+                    });
+                });
+                (options.top(), placement.bottom())
+            })
+            .inner;
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.add_space(top - ui.cursor().top());
+            // The preview takes what the two titles and the five rows leave; the last group then
+            // stretches over the rest.
+            let spacing = ui.spacing();
+            let groups = 7.0 * (spacing.interact_size.y + spacing.item_spacing.y) + 32.0;
+            edited_preview(ui, d, st, vec2(width, (bottom - top - groups).floor().max(120.0)));
+            wide_group(ui, crate::tl!("Scale for dimension features"), |ui| feature_scale(ui, st));
+            wide_group(ui, crate::tl!("Fine tuning"), |ui| {
+                ui.set_min_height(bottom - f32::from(GROUP_MARGIN.bottom) - ui.cursor().top());
+                ui.horizontal(|ui| {
+                    check(ui, st, "userPositionedText", crate::tl!("Place text manually"));
+                    info(ui, crate::tl!("Kept in the style and in saved files, but not used yet: new dimensions place their own text. Move it with its grip or DIMTEDIT."));
+                });
+                check(ui, st, "forceLineInside", crate::tl!("Draw dim line between ext lines"));
+            });
+        });
+    });
+}
+
+/// What goes outside the extension lines first (DIMATFIT), or text that never does (DIMTIX), and
+/// whether arrowheads that don't fit are left out (DIMSOXD).
+fn fit_options(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(crate::tl!(
+        "If there isn't enough room to place both text and arrows inside extension lines, the first thing to move outside the extension lines is:"
+    ));
+    let inside = st.values.get("textInside").and_then(Value::as_bool).unwrap_or(false);
+    let cur = if inside { None } else { Some(st.values.get("fit").and_then(Value::as_i64).unwrap_or(3)) };
+    let choices = [
+        (Some(3), crate::tl!("Either text or arrows (best fit)")),
+        (Some(1), crate::tl!("Arrows")),
+        (Some(2), crate::tl!("Text")),
+        (Some(0), crate::tl!("Both text and arrows")),
+        (None, crate::tl!("Always keep text between ext lines")),
+    ];
+    radio_group(ui, crate::tl!("Fit options"), |ui| {
+        for (v, label) in choices {
+            if ui.radio(v == cur, label).clicked() {
+                st.values.insert("textInside".into(), json!(v.is_none()));
+                if let Some(v) = v {
+                    st.values.insert("fit".into(), json!(v));
+                }
+            }
         }
     });
+    check(ui, st, "suppressOutsideArrows", crate::tl!("Suppress arrows if they don't fit inside extension lines"));
+}
+
+/// What sizes the dimensions: the annotation scale, or the overall scale (DIMSCALE, whose 0 is
+/// the layout's).
+fn feature_scale(ui: &mut egui::Ui, st: &mut State) {
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(st.target != Target::Override, |ui| {
+            check(ui, st, "annotative", crate::tl!("Annotative"));
+        })
+        .response
+        .on_disabled_hover_text(crate::tl!("Part of the style itself: overrides can't change it."));
+        info(ui, crate::tl!("New dimensions take their size from the annotation scale. ANNOUPDATE changes the existing ones."));
+    });
+    let annotative = st.values.get("annotative").and_then(Value::as_bool).unwrap_or(false);
+    let scale = st.values.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+    let layout = scale <= 0.0;
+    let mut new = None;
+    ui.add_enabled_ui(!annotative, |ui| {
+        ui.visuals_mut().indent_has_left_vline = false;
+        ui.indent("dimstyle_scale", |ui| {
+            radio_group(ui, crate::tl!("Scale for dimension features"), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.radio(layout, crate::tl!("Scale dimensions to layout")).clicked() {
+                        new = Some(0.0);
+                    }
+                    info(
+                        ui,
+                        crate::tl!("Kept in the style and in saved files, but the layout's scale isn't worked out yet: dimensions draw at the drawing's overall scale, or 1."),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    let overall = ui.radio(!layout, crate::tl!("Use overall scale of:"));
+                    if overall.clicked() && layout {
+                        new = Some(st.overall_scale);
+                    }
+                    ui.add_enabled_ui(!layout, |ui| {
+                        let id = egui::Id::unique(("dimstyle_field", &st.editing, "scale"));
+                        let shown = format!("{}", st.overall_scale);
+                        let typed = crate::parametric::named_expr_field(ui, id, &shown, crate::tl!("Overall scale"), 80.0)
+                            .and_then(|t| cadcraft_engine::units::parse_distance(&t))
+                            .filter(|f| f.is_finite() && *f > 0.0);
+                        new = typed.or(new);
+                    });
+                });
+            });
+        });
+    });
+    if let Some(v) = new {
+        if v > 0.0 {
+            st.overall_scale = v;
+        }
+        st.values.insert("scale".into(), json!(v));
+    }
+}
+
+/// A small "i" in a circle which explains the control beside it.
+fn info(ui: &mut egui::Ui, text: &str) {
+    let (r, response) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+    let color = Tokens::get().text_dim;
+    let (c, p) = (r.center(), ui.painter());
+    p.circle_stroke(c, 6.0, egui::Stroke::new(1.0, color));
+    p.circle_filled(c - vec2(0.0, 2.8), 0.9, color);
+    p.line_segment([c - vec2(0.0, 0.8), c + vec2(0.0, 3.2)], egui::Stroke::new(1.3, color));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    response.on_hover_text(text);
+}
+
+/// The grid row of the text's background (DIMTFILL and DIMTFILLCLR).
+fn fill_row(ui: &mut egui::Ui, st: &mut State) {
+    let label = ui.label(crate::tl!("Fill color"));
+    let cur = match st.values.get("textFill").and_then(Value::as_u64) {
+        Some(1) => Ink::Background,
+        Some(2) => Ink::Color(st.values.get("textFillColor").and_then(|c| serde_json::from_value(c.clone()).ok()).unwrap_or(Color::ByBlock)),
+        _ => Ink::None,
+    };
+    let id = egui::Id::unique(("dimstyle_field", &st.editing, "textFill"));
+    let new = ui.label_inputs_by(label.id, |ui| color_combo(ui, id, cur, &[Ink::None, Ink::Background]));
+    if let Some(new) = new.filter(|n| *n != cur) {
+        let fill = match new {
+            Ink::None => 0,
+            Ink::Background => 1,
+            Ink::Color(c) => {
+                if let Ok(c) = serde_json::to_value(c) {
+                    st.values.insert("textFillColor".into(), c);
+                }
+                2
+            }
+        };
+        st.values.insert("textFill".into(), json!(fill));
+    }
+    ui.end_row();
+}
+
+/// The check box of the frame around the text, which is the sign of the text's offset (DIMGAP).
+fn frame_check(ui: &mut egui::Ui, st: &mut State) {
+    let gap = st.values.get("textGap").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut framed = gap < 0.0;
+    let check = ui.add_enabled(gap != 0.0, egui::Checkbox::new(&mut framed, crate::tl!("Draw frame around text")));
+    if check.on_disabled_hover_text(crate::tl!("Needs an offset from the dimension line above 0.")).changed() {
+        st.values.insert("textGap".into(), json!(-gap));
+    }
+}
+
+/// The kind of center mark (DIMCEN: 0 none, positive a mark, negative center lines too) and its
+/// size, beside Mark.
+fn center_marks(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
+    let cur = st.values.get("centerMark").and_then(Value::as_f64).unwrap_or(0.0);
+    let sign = if cur == 0.0 { 0.0 } else { cur.signum() };
+    let mut new = None;
+    radio_group(ui, crate::tl!("Center marks"), |ui| {
+        for (s, label) in [(0.0, crate::tl!("None")), (1.0, crate::tl!("Mark")), (-1.0, crate::tl!("Line"))] {
+            ui.horizontal(|ui| {
+                if ui.radio(s == sign, label).clicked() && s != sign {
+                    new = Some(if s == 0.0 { 0.0 } else { s * st.center_size });
+                }
+                if s != 1.0 {
+                    return;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(sign != 0.0, |ui| {
+                        let shown = cadcraft_engine::units::format_distance(st.center_size, d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4));
+                        let id = egui::Id::unique(("dimstyle_field", &st.editing, "centerMark"));
+                        let size = crate::parametric::named_expr_field(ui, id, &shown, crate::tl!("Center mark size"), 100.0)
+                            .and_then(|t| cadcraft_engine::units::parse_distance(&t))
+                            .filter(|f| f.is_finite());
+                        if let Some(f) = size.map(f64::abs) {
+                            new = Some(if f == 0.0 { 0.0 } else { sign * f });
+                        }
+                    });
+                });
+            });
+        }
+    });
+    if let Some(v) = new {
+        if v != 0.0 {
+            st.center_size = v.abs();
+        }
+        st.values.insert("centerMark".into(), json!(v));
+    }
+}
+
+/// Radio buttons one under the other, which a screen reader calls `name`.
+fn radio_group(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let builder = egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::RadioGroup).accessibility_label(name);
+    ui.scope_builder(builder, add);
+}
+
+/// A field that can't be edited, because of `why`.
+fn fixed_field(ui: &mut egui::Ui, label: egui::Id, mut shown: String, why: &str) {
+    ui.add_enabled(false, egui::TextEdit::singleline(&mut shown).desired_width(100.0)).labelled_by(label).on_disabled_hover_text(why);
+}
+
+/// A [`group`] as wide as its column.
+fn wide_group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
+    group(ui, title, |ui| {
+        ui.set_min_width(ui.available_width());
+        add(ui);
+    })
+}
+
+/// Between a group's edge and its controls.
+const GROUP_MARGIN: egui::Margin = egui::Margin { left: 8, right: 8, top: 2, bottom: 8 };
+
+/// A thin box around some controls, with its title set in the top edge; where the box is.
+fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
+    ui.vertical(|ui| {
+        // The edge goes under the title, but its size is known only after the controls.
+        let edge = ui.painter().add(egui::Shape::Noop);
+        let title = ui
+            .horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.strong(title)
+            })
+            .inner
+            .rect;
+        let inside = egui::Frame::NONE.inner_margin(GROUP_MARGIN).show(ui, |ui| ui.vertical(add)).response.rect;
+        let rect = egui::Rect::from_min_max(egui::pos2(inside.left(), title.center().y), inside.max);
+        let stroke = egui::Stroke::new(1.0, Tokens::get().text_faint);
+        ui.painter().set(
+            edge,
+            egui::Shape::Vec(vec![
+                egui::Shape::rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside),
+                egui::Shape::rect_filled(title.expand2(vec2(4.0, 0.0)), 0.0, ui.visuals().window_fill),
+            ]),
+        );
+        rect
+    })
+    .inner
+}
+
+/// A grid of the variables `shown` (field, label).
+fn rows(ui: &mut egui::Ui, d: &Drawing, st: &mut State, shown: &[(&str, &str)]) {
+    egui::Grid::new(("dimstyle_rows", shown.first().map(|(f, _)| *f))).num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+        for (field, label) in shown {
+            if let Some(p) = DIM_PROPS.iter().find(|p| p.field == *field) {
+                row(ui, d, st, p, label);
+            }
+        }
+    });
+}
+
+/// A check box, with its label beside it, of the yes/no variable `field`.
+fn check(ui: &mut egui::Ui, st: &mut State, field: &str, label: &str) {
+    let mut on = st.values.get(field).and_then(Value::as_bool).unwrap_or(false);
+    if ui.checkbox(&mut on, label).changed() {
+        st.values.insert(field.into(), json!(on));
+    }
 }
 
 /// The fields of the chosen tab.
 fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
     let tab = st.tab;
-    // A fixed-height text style decides the text height (as in AutoCAD the field is off).
-    let fixed = st
-        .values
-        .get("textStyle")
-        .and_then(Value::as_str)
-        .and_then(|n| d.text_style(n))
-        .filter(|ts| ts.height > 0.0)
-        .map(|ts| (ts.name.clone(), ts.height));
-    let (lu, lp) = (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4));
     for p in DIM_PROPS.iter().filter(|p| tab_of(p) == tab) {
         match p.field {
             // Shown as a prefix and a suffix.
@@ -589,117 +1086,326 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
             }
             _ => {}
         }
-        let label = ui.label(crate::i18n::t(p.label));
-        let id = ("dimstyle_field", &st.editing, p.field);
-        // A per-end arrowhead left empty shows the one DIMBLK draws.
-        let cur = if p.kind == DimPropKind::Arrow {
-            dim_value(p, &Value::Object(st.values.clone()))
-        } else {
-            st.values.get(p.field).cloned().unwrap_or(Value::Null)
-        };
-        // The row's label names its field, check box or drop-down.
-        let new = ui.label_inputs_by(label.id, |ui| match p.kind {
-            DimPropKind::Distance | DimPropKind::Number | DimPropKind::Angle => {
-                if p.field == "textHeight"
-                    && let Some((name, h)) = &fixed
-                {
-                    ui.add_enabled(false, egui::Label::new(cadcraft_engine::units::format_distance(*h, lu, lp))).on_disabled_hover_text(crate::tf!(
-                        "Set by text style \"{style}\", which has a fixed height. Give the style a height of 0 to use the dimension text height.",
-                        style = name
-                    ));
-                    None
-                } else {
-                    let v = cur.as_f64().unwrap_or(0.0);
-                    let shown = if p.kind == DimPropKind::Distance { cadcraft_engine::units::format_distance(v, lu, lp) } else { format!("{v}") };
-                    expr_field(ui, egui::Id::unique(id), &shown, Some(label.id))
-                        .and_then(|t| cadcraft_engine::units::parse_distance(&t))
-                        .filter(|f| f.is_finite())
-                        .map(|f| json!(f))
-                }
-            }
-            DimPropKind::Bool => {
-                let mut b = cur.as_bool().unwrap_or(false);
-                ui.checkbox(&mut b, "").changed().then(|| json!(b))
-            }
-            DimPropKind::Color => {
-                let c = serde_json::from_value::<cadcraft_color::Color>(cur.clone()).unwrap_or(cadcraft_color::Color::ByBlock);
-                let mut out = None;
-                egui::ComboBox::from_id_salt(id).selected_text(crate::i18n::t(&c.name())).width(160.0).show_ui(ui, |ui| {
-                    for (n, aci) in [
-                        ("ByBlock", 0),
-                        ("ByLayer", 256),
-                        ("Red", 1),
-                        ("Yellow", 2),
-                        ("Green", 3),
-                        ("Cyan", 4),
-                        ("Blue", 5),
-                        ("Magenta", 6),
-                        ("White", 7),
-                    ] {
-                        if ui
-                            .selectable_label(c.to_aci() == aci && c.name() == cadcraft_color::Color::from_aci(aci).name(), crate::i18n::t(n))
-                            .clicked()
-                        {
-                            out = serde_json::to_value(cadcraft_color::Color::from_aci(aci)).ok();
-                        }
-                    }
-                });
-                out
-            }
-            DimPropKind::TextStyle => combo(ui, egui::Id::unique(id), &cur, d.text_styles.iter().map(|s| (json!(s.name), s.name.clone())).collect()),
-            DimPropKind::Linetype => {
-                let mut names = vec![(json!(""), crate::i18n::t("ByBlock").to_string())];
-                names.extend(
-                    d.linetypes
-                        .iter()
-                        .filter(|l| !l.name.eq_ignore_ascii_case("ByLayer") && !l.name.eq_ignore_ascii_case("ByBlock"))
-                        .map(|l| (json!(l.name), l.name.clone())),
-                );
-                combo(ui, egui::Id::unique(id), &cur, names)
-            }
-            DimPropKind::Precision => {
-                let options = dim_options(p, &Value::Object(st.values.clone())).into_iter().map(|o| (o.value, o.label)).collect();
-                combo(ui, egui::Id::unique(id), &cur, options)
-            }
-            _ => {
-                let options = p.kind.options().into_iter().map(|o| (o.value, crate::i18n::t(&o.label).to_string())).collect();
-                combo(ui, egui::Id::unique(id), &cur, options)
-            }
-        });
-        let new = new.map(|v| match (p.field, v.as_str()) {
-            // An empty per-end name inherits DIMBLK.
-            ("arrowBlock1" | "arrowBlock2", Some("")) => json!("_CLOSEDFILLED"),
-            _ => v,
-        });
-        if let Some(v) = new.filter(|v| *v != cur) {
-            st.values.insert(p.field.into(), v);
-            if p.field == "textStyle" {
-                st.values.remove(TEXT_FONT);
-            }
-        }
-        ui.end_row();
-        if p.field == "textStyle" {
-            font_row(ui, d, st);
-        }
+        row(ui, d, st, p, crate::i18n::t(p.label));
     }
 }
 
-/// The font of the text: the one picked, or the text style's. OK gives it to the command, which
-/// finds or makes the text style with it.
-fn font_row(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
-    let label = ui.label(crate::tl!("Text font"));
-    let of_style = st.values.get("textStyle").and_then(Value::as_str).and_then(|n| d.text_style(n)).map(|t| json!(font_family(&t.font)));
-    let cur = st.values.get(TEXT_FONT).cloned().or(of_style.clone()).unwrap_or(Value::Null);
-    let options = basic_fonts().into_iter().map(|f| (json!(f), f)).collect();
-    let id = egui::Id::unique(("dimstyle_field", &st.editing, TEXT_FONT));
-    if let Some(v) = ui.label_inputs_by(label.id, |ui| combo(ui, id, &cur, options)) {
-        if Some(&v) == of_style.as_ref() {
-            st.values.remove(TEXT_FONT);
-        } else {
-            st.values.insert(TEXT_FONT.into(), v);
+/// Why the field of variable `field` is off with the settings `values`, if it is.
+fn off(field: &str, values: &Map<String, Value>) -> Option<&'static str> {
+    match field {
+        "dimLineExtend" => {
+            // As the dimension is drawn: DIMDLE counts with ticks (DIMTSZ), or when the line runs
+            // through both arrowheads.
+            let ticks = values.get("tickSize").and_then(Value::as_f64).is_some_and(|t| t > 0.0);
+            let values = Value::Object(values.clone());
+            let through = |end: &str| {
+                let name = dim_prop(end).map(|p| dim_value(p, &values));
+                Arrowhead::parse(name.as_ref().and_then(Value::as_str).unwrap_or_default()).is_tick()
+            };
+            (!ticks && !(through("arrowBlock1") && through("arrowBlock2")))
+                .then(|| crate::tl!("Used only with oblique or tick arrowheads at both ends."))
         }
+        "tolScale" => {
+            let on = |field: &str| values.get(field).and_then(Value::as_bool).unwrap_or(false);
+            (!on("tolerance") && !on("limits"))
+                .then(|| crate::tl!("Used only with tolerances or limits: the fractions of a measurement keep their own height."))
+        }
+        "fixedExtLength" => {
+            (!values.get("fixedExt").and_then(Value::as_bool).unwrap_or(false)).then(|| crate::tl!("Used only with fixed-length extension lines."))
+        }
+        _ => None,
+    }
+}
+
+/// The grid row of variable `p`: `label` and its field, check box or drop-down.
+fn row(ui: &mut egui::Ui, d: &Drawing, st: &mut State, p: &DimProp, label: &str) {
+    // A fixed-height text style decides the text height (as in AutoCAD the field is off).
+    let fixed = st
+        .values
+        .get("textStyle")
+        .and_then(Value::as_str)
+        .and_then(|n| d.text_style(n))
+        .filter(|ts| ts.height > 0.0)
+        .map(|ts| (ts.name.clone(), ts.height));
+    let (lu, lp) = (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4));
+    let label = ui.add_enabled(off(p.field, &st.values).is_none(), egui::Label::new(label));
+    let id = ("dimstyle_field", &st.editing, p.field);
+    // A tick size (DIMTSZ) draws oblique strokes in place of both arrowheads.
+    let ticks = matches!(p.field, "arrowBlock1" | "arrowBlock2") && st.values.get("tickSize").and_then(Value::as_f64).is_some_and(|t| t > 0.0);
+    // A per-end arrowhead left empty shows the one DIMBLK draws.
+    let cur = if ticks {
+        json!("_OBLIQUE")
+    } else if p.kind == DimPropKind::Arrow {
+        dim_value(p, &Value::Object(st.values.clone()))
+    } else if p.field == "textGap" {
+        json!(st.values.get(p.field).and_then(Value::as_f64).unwrap_or(0.0).abs())
+    } else {
+        st.values.get(p.field).cloned().unwrap_or(Value::Null)
+    };
+    // The row's label names its field, check box or drop-down.
+    let new = ui.label_inputs_by(label.id, |ui| match p.kind {
+        DimPropKind::Distance | DimPropKind::Number | DimPropKind::Angle => {
+            if p.field == "textHeight"
+                && let Some((name, h)) = &fixed
+            {
+                ui.add_enabled(false, egui::Label::new(cadcraft_engine::units::format_distance(*h, lu, lp))).on_disabled_hover_text(crate::tf!(
+                    "Set by text style \"{style}\", which has a fixed height. Give the style a height of 0 to use the dimension text height.",
+                    style = name
+                ));
+                None
+            } else if let Some(why) = off(p.field, &st.values) {
+                // The setting itself is kept, for when the field is on again.
+                let v = if p.field == "dimLineExtend" { 0.0 } else { cur.as_f64().unwrap_or(0.0) };
+                let mut shown = cadcraft_engine::units::format_distance(v, lu, lp);
+                ui.add_enabled(false, egui::TextEdit::singleline(&mut shown).desired_width(150.0)).labelled_by(label.id).on_disabled_hover_text(why);
+                None
+            } else {
+                let v = cur.as_f64().unwrap_or(0.0);
+                let shown = if p.kind == DimPropKind::Distance { cadcraft_engine::units::format_distance(v, lu, lp) } else { format!("{v}") };
+                expr_field(ui, egui::Id::unique(id), &shown, Some(label.id))
+                    .and_then(|t| cadcraft_engine::units::parse_distance(&t))
+                    .filter(|f| f.is_finite())
+                    .map(|f| json!(f))
+            }
+        }
+        DimPropKind::Bool => {
+            let mut b = cur.as_bool().unwrap_or(false);
+            ui.checkbox(&mut b, "").changed().then(|| json!(b))
+        }
+        DimPropKind::Color => {
+            let c = serde_json::from_value(cur.clone()).unwrap_or(Color::ByBlock);
+            match color_combo(ui, egui::Id::unique(id), Ink::Color(c), &[]) {
+                Some(Ink::Color(c)) => serde_json::to_value(c).ok(),
+                _ => None,
+            }
+        }
+        DimPropKind::TextStyle => {
+            ui.horizontal(|ui| {
+                let new = combo(ui, egui::Id::unique(id), &cur, d.text_styles.iter().map(|s| (json!(s.name), s.name.clone())).collect());
+                let side = ui.spacing().interact_size.y;
+                let more = ui.add(egui::Button::new("...").min_size(vec2(side, side))).on_hover_text(crate::tl!("Text Style"));
+                if more.clicked() {
+                    textstyle::choose(ui.ctx(), st.doc, cur.as_str().unwrap_or_default());
+                    st.text_styles = true;
+                }
+                more.accessible_name(format!("... {}", crate::tl!("Text Style")));
+                new
+            })
+            .inner
+        }
+        DimPropKind::Linetype => linetype_combo(ui, egui::Id::unique(id), d, cur.as_str().unwrap_or_default()).map(|n| json!(n)),
+        DimPropKind::Lineweight => {
+            let lw = cur.as_i64().and_then(|v| i16::try_from(v).ok()).map_or(Lineweight::ByBlock, Lineweight::from_dxf);
+            lineweight_combo(ui, egui::Id::unique(id), lw).map(|lw| json!(lw.to_dxf()))
+        }
+        DimPropKind::Precision => {
+            let options = dim_options(p, &Value::Object(st.values.clone())).into_iter().map(|o| (o.value, o.label)).collect();
+            combo(ui, egui::Id::unique(id), &cur, options)
+        }
+        DimPropKind::Arrow => arrow_combo(ui, egui::Id::unique(id), &cur, p.kind.options()),
+        _ => {
+            let options = p.kind.options().into_iter().map(|o| (o.value, crate::i18n::t(&o.label).to_string())).collect();
+            combo(ui, egui::Id::unique(id), &cur, options)
+        }
+    });
+    let new = new.map(|v| match (p.field, v.as_str()) {
+        // An empty per-end name inherits DIMBLK.
+        ("arrowBlock1" | "arrowBlock2", Some("")) => json!("_CLOSEDFILLED"),
+        // The sign, a frame around the text, has its own check box.
+        ("textGap", _) => {
+            let framed = st.values.get("textGap").and_then(Value::as_f64).is_some_and(|g| g < 0.0);
+            let gap = v.as_f64().unwrap_or(0.0).abs();
+            json!(if framed && gap > 0.0 { -gap } else { gap })
+        }
+        _ => v,
+    });
+    if let Some(v) = new.filter(|v| *v != cur) {
+        if ticks {
+            // The arrowhead picked shows only without ticks; the other end stays oblique.
+            st.values.insert("tickSize".into(), json!(0.0));
+            st.values.insert("arrowBlock1".into(), json!("_OBLIQUE"));
+            st.values.insert("arrowBlock2".into(), json!("_OBLIQUE"));
+        }
+        st.values.insert(p.field.into(), v);
     }
     ui.end_row();
+}
+
+/// What a color drop-down offers: a color, or for a background none and the drawing area's.
+#[derive(Clone, Copy, PartialEq)]
+enum Ink {
+    None,
+    Background,
+    Color(Color),
+}
+
+/// A drop-down of `first` and the usual colors, each with a swatch, and Select color, which opens
+/// the color palette; the one picked.
+fn color_combo(ui: &mut egui::Ui, id: egui::Id, cur: Ink, first: &[Ink]) -> Option<Ink> {
+    let item = |ink: Ink| {
+        let swatch = egui::Atom::paint(vec2(12.0, 12.0), move |ui, args| {
+            let (p, r) = (ui.painter(), args.rect);
+            let edge = egui::Stroke::new(1.0, ui.visuals().text_color());
+            match ink {
+                Ink::Color(c) => crate::layers::swatch(p, r, c),
+                Ink::None => {
+                    p.rect_stroke(r, 1.0, edge, egui::StrokeKind::Inside);
+                    p.line_segment([r.left_bottom(), r.right_top()], edge);
+                }
+                Ink::Background => {
+                    p.rect(r, 1.0, Tokens::get().canvas, edge, egui::StrokeKind::Inside);
+                }
+            }
+        });
+        let name = match ink {
+            Ink::None => crate::tl!("None").to_string(),
+            Ink::Background => crate::tl!("Background").to_string(),
+            Ink::Color(c) => crate::i18n::t(&c.name()).to_string(),
+        };
+        (swatch, name)
+    };
+    let mut out = None;
+    let mut select = false;
+    let combo = egui::ComboBox::from_id_salt(id).selected_text(item(cur)).width(160.0).height(320.0).show_ui(ui, |ui| {
+        let usual = [Color::ByBlock, Color::ByLayer].into_iter().chain((1..=7).map(Color::Index)).map(Ink::Color);
+        for ink in first.iter().copied().chain(usual) {
+            if ui.selectable_label(ink == cur, item(ink)).clicked() {
+                out = Some(ink);
+            }
+        }
+        select = ui.selectable_label(false, crate::tl!("Select color...")).clicked();
+    });
+    let shown = if let Ink::Color(c) = cur { c } else { Color::ByBlock };
+    egui::Popup::from_response(&combo.response)
+        .id(id.with("palette"))
+        .open_memory(select.then_some(egui::SetOpenCommand::Bool(true)))
+        .width(300.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if let Some(c) = crate::layers::color_palette(ui, id, shown, false) {
+                out = Some(Ink::Color(c));
+                ui.close();
+            }
+        });
+    out
+}
+
+/// How many points wide the drop-downs and the preview draw a lineweight: steps that can be told
+/// apart, where the true widths of the light ones all come to about a point.
+fn drawn_width(lw: Lineweight) -> f32 {
+    match lw {
+        // What these draw depends on the dimension.
+        Lineweight::ByLayer | Lineweight::ByBlock | Lineweight::Default => 1.0,
+        Lineweight::Mm100(v) => match v {
+            0..=18 => 1.0,
+            19..=30 => 1.5,
+            31..=45 => 2.0,
+            46..=65 => 3.0,
+            66..=95 => 4.0,
+            96..=130 => 5.0,
+            131..=180 => 6.0,
+            181..=205 => 7.0,
+            _ => 8.0,
+        },
+    }
+}
+
+/// A drop-down of the lineweights, each with a line as heavy as the preview draws it; the one
+/// picked.
+fn lineweight_combo(ui: &mut egui::Ui, id: egui::Id, cur: Lineweight) -> Option<Lineweight> {
+    let item = |lw: Lineweight| {
+        let width = drawn_width(lw);
+        let line = egui::Atom::paint(vec2(36.0, 12.0), move |ui, args| {
+            let stroke = egui::Stroke::new(width, ui.visuals().text_color());
+            ui.painter().hline(args.rect.x_range(), args.rect.center().y, stroke);
+        });
+        (line, crate::i18n::t(&lw.name()).to_string())
+    };
+    let mut out = None;
+    egui::ComboBox::from_id_salt(id).selected_text(item(cur)).width(160.0).height(320.0).show_ui(ui, |ui| {
+        let logical = [Lineweight::ByLayer, Lineweight::ByBlock, Lineweight::Default];
+        for lw in logical.into_iter().chain(Lineweight::STANDARD.map(Lineweight::Mm100)) {
+            if ui.selectable_label(lw == cur, item(lw)).clicked() {
+                out = Some(lw);
+            }
+        }
+    });
+    out
+}
+
+/// A drop-down of ByBlock (the empty name), ByLayer and the drawing's linetypes, each with a line
+/// in its pattern; the name picked.
+fn linetype_combo(ui: &mut egui::Ui, id: egui::Id, d: &Drawing, cur: &str) -> Option<String> {
+    let by_block = |n: &str| n.is_empty() || n.eq_ignore_ascii_case("ByBlock");
+    let item = |name: &str| {
+        let lt = d.linetype(name).cloned();
+        let line = egui::Atom::paint(vec2(36.0, 12.0), move |ui, args| {
+            crate::layers::lt_sample(ui.painter(), args.rect, lt.as_ref(), ui.visuals().text_color());
+        });
+        let label = match name {
+            n if by_block(n) => crate::tl!("ByBlock").to_string(),
+            n if n.eq_ignore_ascii_case("ByLayer") => crate::tl!("ByLayer").to_string(),
+            n => n.to_string(),
+        };
+        (line, label)
+    };
+    let mut out = None;
+    // A long name is cut short, so the box stays as wide as the others.
+    egui::ComboBox::from_id_salt(id).selected_text(item(cur)).width(160.0).height(320.0).truncate().show_ui(ui, |ui| {
+        let loaded = d.linetypes.iter().map(|l| l.name.as_str()).filter(|n| !by_block(n) && !n.eq_ignore_ascii_case("ByLayer"));
+        for name in ["", "ByLayer"].into_iter().chain(loaded) {
+            let on = name.eq_ignore_ascii_case(cur) || (by_block(name) && by_block(cur));
+            if ui.selectable_label(on, item(name)).clicked() && !on {
+                out = Some(name.to_string());
+            }
+        }
+    });
+    out
+}
+
+/// A drop-down of the arrowheads, each with its shape at the end of a line; the one picked.
+fn arrow_combo(ui: &mut egui::Ui, id: egui::Id, cur: &Value, options: Vec<Choice>) -> Option<Value> {
+    let item = |name: &str, label: &str| {
+        let kind = Arrowhead::parse(name);
+        let icon = egui::Atom::paint(vec2(28.0, 14.0), move |ui, args| arrow_icon(ui.painter(), args.rect, kind, ui.visuals().text_color()));
+        (icon, crate::i18n::t(label).to_string())
+    };
+    let name = cur.as_str().unwrap_or_default();
+    let label = options.iter().find(|o| o.value == *cur).map_or(name, |o| o.label.as_str());
+    let mut out = None;
+    egui::ComboBox::from_id_salt(id).selected_text(item(name, label)).width(190.0).height(320.0).truncate().show_ui(ui, |ui| {
+        for o in &options {
+            if ui.selectable_label(o.value == *cur, item(o.value.as_str().unwrap_or_default(), &o.label)).clicked() {
+                out = Some(o.value.clone());
+            }
+        }
+    });
+    out
+}
+
+/// The left end of a dimension line with arrowhead `kind`, from the geometry drawings show.
+fn arrow_icon(p: &egui::Painter, r: egui::Rect, kind: Arrowhead, color: egui::Color32) {
+    let size = f64::from(r.height()) - 2.0;
+    let g = arrowhead(kind, Vec2::ZERO, -Vec2::X, size);
+    // The leftmost point of the shape goes to the left edge.
+    let left = g.lines.iter().flatten().chain(&g.tris).map(|q| q.x).fold(0.0, f64::min);
+    let at = |q: Vec2| egui::pos2(r.left() + 1.0 + (q.x - left) as f32, r.center().y - q.y as f32);
+    let stroke = egui::Stroke::new(1.0, color);
+    p.line_segment([at(Vec2::X * kind.inset(size)), egui::pos2(r.right(), r.center().y)], stroke);
+    if g.tris.len() == 3 {
+        p.add(egui::Shape::convex_polygon(g.tris.iter().map(|q| at(*q)).collect(), color, egui::Stroke::NONE));
+    } else {
+        // One mesh: soft edges around each of a disc's thin triangles would leave it ragged.
+        let mut filled = egui::Mesh::default();
+        for (i, q) in (0u32..).zip(&g.tris) {
+            filled.colored_vertex(at(*q), color);
+            filled.indices.push(i);
+        }
+        p.add(filled);
+    }
+    for l in &g.lines {
+        p.add(egui::Shape::line(l.iter().map(|q| at(*q)).collect(), stroke));
+    }
 }
 
 /// A drop-down of `options` (value, label) showing `cur`'s label; the value picked.
@@ -784,40 +1490,98 @@ fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, o
 
 /// Sample dimensions drawn with `style`: a plate with a hole and a slanted edge, dimensioned
 /// linear, aligned, angular and diameter, sized to the style's text.
-fn preview(ui: &mut egui::Ui, d: &Drawing, style: &DimStyle, font: Option<&str>, size: egui::Vec2) {
+fn preview(ui: &mut egui::Ui, d: &Drawing, style: &DimStyle, size: egui::Vec2) {
     let mut hasher = std::hash::DefaultHasher::new();
     serde_json::to_string(style).unwrap_or_default().hash(&mut hasher);
     serde_json::to_string(&d.text_styles).unwrap_or_default().hash(&mut hasher);
-    font.hash(&mut hasher);
-    super::sample_picture(ui, "dimstyle_preview", hasher.finish(), size, || sample(d, style, font));
+    serde_json::to_string(&d.linetypes).unwrap_or_default().hash(&mut hasher);
+    super::sample_picture(ui, "dimstyle_preview", hasher.finish(), size, egui::Color32::BLACK, || sample(d, style));
 }
 
-/// `font` is a font picked in place of the text style's.
-fn sample(d: &Drawing, style: &DimStyle, font: Option<&str>) -> Option<cadcraft_engine::Session> {
+fn sample(d: &Drawing, style: &DimStyle) -> Option<cadcraft_engine::Session> {
     let mut s = cadcraft_engine::Session::new();
+    // An annotative style as at the scale 1:1, where its overall scale doesn't count.
+    let style = &DimStyle { annotative: false, scale: if style.annotative { 1.0 } else { style.scale }, ..style.clone() };
     {
         let doc = s.doc_mut().ok()?;
         doc.text_styles.clone_from(&d.text_styles);
         doc.linetypes.clone_from(&d.linetypes);
-        doc.dim_styles = vec![DimStyle { name: "Preview".into(), ..style.clone() }].into();
+        // The weight the picture draws as wide as the drop-downs' sample line.
+        let weight = |v: i16| (drawn_width(Lineweight::from_dxf(v)) / super::LINEWEIGHT_SCALE * 100.0).round() as i16;
+        doc.dim_styles = vec![DimStyle {
+            name: "Preview".into(),
+            dim_lineweight: weight(style.dim_lineweight),
+            ext_lineweight: weight(style.ext_lineweight),
+            ..style.clone()
+        }]
+        .into();
         doc.header.set_str("DIMSTYLE", "Preview");
         doc.sync_dim_vars();
-    }
-    if let Some(f) = font {
-        s.execute("dimstyle", &json!({ "name": "Preview", "textFont": f })).ok()?;
     }
     // Sizes in text heights, so any style's text reads at preview size.
     let text = d.text_style(&style.text_style).map(|t| t.height).filter(|h| *h > 0.0).unwrap_or(style.text_height * style.effective_scale(1.0));
     let u = if text.is_finite() && text > 1e-9 { text } else { 0.18 };
+    // Patterns repeat every 1.5 text heights, so each shows on lines this short whatever its size.
+    for lt in s.doc_mut().ok()?.linetypes.iter_mut() {
+        let k = 1.5 * u / lt.pattern_length();
+        if k.is_finite() {
+            for e in &mut lt.pattern {
+                e.length *= k;
+                e.scale *= k;
+                e.offset = e.offset * k;
+            }
+        }
+    }
     let (l, ht) = (14.0 * u, 9.0 * u);
     let run = |s: &mut cadcraft_engine::Session, cmd: &str, p: Value| s.execute(cmd, &p).ok();
+    // The part in yellow, its dimensions in the style's colors.
+    s.doc_mut().ok()?.header.set_i64("CECOLOR", 2);
     run(&mut s, "pline", json!({ "vertices": [[0, 0], [l, 0], [l, ht * 0.6], [l * 0.7, ht], [0, ht]], "closed": true }))?;
-    let c = run(&mut s, "circle", json!({ "center": [l * 0.35, ht * 0.5], "radius": ht * 0.2 }))?;
+    let c = run(&mut s, "circle", json!({ "center": [l * 0.28, ht * 0.5], "radius": ht * 0.2 }))?;
     let circle = c.get("handle").or_else(|| c.get("handles").and_then(|h| h.get(0))).cloned().unwrap_or(Value::Null);
+    s.doc_mut().ok()?.header.set_i64("CECOLOR", 256);
     run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [l, 0], "at": [l / 2.0, -3.0 * u] }));
     run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [0, ht], "at": [-3.0 * u, ht / 2.0] }));
     run(&mut s, "dimaligned", json!({ "p1": [l, ht * 0.6], "p2": [l * 0.7, ht], "at": [l + 1.5 * u, ht + 1.5 * u] }));
-    run(&mut s, "dimangular", json!({ "vertex": [l * 0.7, ht], "p1": [0, ht], "p2": [l, ht * 0.6], "at": [l * 0.55, ht * 0.8] }));
-    run(&mut s, "dimdiameter", json!({ "handle": circle, "at": [l * 0.55, ht * 0.22] }));
+    run(&mut s, "dimangular", json!({ "vertex": [l * 0.7, ht], "p1": [0, ht], "p2": [l, ht * 0.6], "at": [l * 0.616, ht * 0.646] }));
+    run(&mut s, "dimdiameter", json!({ "handle": circle, "at": [l * 0.74, ht * 0.16] }));
     Some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The preview draws the dimension and extension lines at their own lineweights.
+    #[test]
+    fn the_preview_shows_lineweights() {
+        let d = Drawing::default();
+        let drawn = |style: DimStyle| {
+            let s = sample(&d, &style).unwrap();
+            let image = super::super::draw_model(s.doc().unwrap(), 300, 225, egui::Color32::BLACK).unwrap();
+            image.pixels.iter().filter(|p| **p != egui::Color32::BLACK).count()
+        };
+        let plain = drawn(DimStyle::default());
+        let light = drawn(DimStyle { dim_lineweight: 35, ..DimStyle::default() });
+        assert!(light > plain && drawn(DimStyle { dim_lineweight: 200, ..DimStyle::default() }) > light);
+        assert!(drawn(DimStyle { ext_lineweight: 200, ..DimStyle::default() }) > plain);
+    }
+
+    /// The preview breaks each line by its linetype, also one whose pattern is longer than the
+    /// sample's lines.
+    #[test]
+    fn the_preview_shows_linetypes() {
+        let mut d = Drawing::default();
+        d.linetypes.push(cadcraft_engine::doc::Linetype::simple("LONG", "", &[500.0, -250.0]));
+        let drawn = |style: DimStyle| {
+            let s = sample(&d, &style).unwrap();
+            let image = super::super::draw_model(s.doc().unwrap(), 300, 225, egui::Color32::BLACK).unwrap();
+            image.pixels.iter().filter(|p| **p != egui::Color32::BLACK).count()
+        };
+        let plain = drawn(DimStyle::default());
+        let long = || "LONG".to_string();
+        assert!(drawn(DimStyle { dim_linetype: long(), ..DimStyle::default() }) < plain);
+        assert!(drawn(DimStyle { ext_linetype1: long(), ..DimStyle::default() }) < plain);
+        assert!(drawn(DimStyle { ext_linetype2: long(), ..DimStyle::default() }) < plain);
+    }
 }

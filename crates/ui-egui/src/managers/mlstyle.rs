@@ -517,7 +517,7 @@ fn preview(ui: &mut egui::Ui, d: &Drawing, style: &MLineStyle, size: egui::Vec2)
     serde_json::to_string(&d.linetypes).unwrap_or_default().hash(&mut hasher);
     let scale = d.header.f64("LTSCALE", 1.0);
     scale.to_bits().hash(&mut hasher);
-    super::sample_picture(ui, "mlstyle_preview", hasher.finish(), size, || sample(d, look, scale))
+    super::sample_picture(ui, "mlstyle_preview", hasher.finish(), size, Tokens::get().canvas, || sample(d, look, scale))
         .accessible_name(crate::tf!("Preview of: {style}", style = style.name));
 }
 

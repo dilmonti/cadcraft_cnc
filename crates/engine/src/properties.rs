@@ -632,6 +632,7 @@ pub const DIM_PROPS: &[DimProp] = &[
     prop("fit", "Fit", "Fit", DimPropKind::Choice(FIT)),
     prop("textInside", "Fit", "Text inside", DimPropKind::Bool),
     prop("textMove", "Fit", "Text movement", DimPropKind::Choice(TEXT_MOVE)),
+    style_only("userPositionedText", "Fit", "Place text manually", DimPropKind::Bool),
     // Primary Units
     prop("decimalSeparator", "Primary Units", "Decimal separator", DimPropKind::Separator),
     prop("round", "Primary Units", "Dim roundoff", DimPropKind::Distance),
@@ -898,7 +899,8 @@ pub fn basic_fonts() -> Vec<String> {
     out
 }
 
-fn is_regular(f: &FontEntry) -> bool {
+/// Whether `f` is its family's upright, normal-weight face, which not every family calls Regular.
+pub fn is_regular(f: &FontEntry) -> bool {
     ["Regular", "Book", "Normal", "Roman"].iter().any(|s| f.style.eq_ignore_ascii_case(s))
 }
 

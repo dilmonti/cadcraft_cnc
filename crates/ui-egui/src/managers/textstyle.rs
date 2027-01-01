@@ -9,6 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, Space, Text, TextStyle};
+use cadcraft_engine::properties::is_regular;
 use cadcraft_fonts::BUILTIN_FONT;
 use cadcraft_fonts::ttf::FontEntry;
 use egui::{RichText, vec2};
@@ -386,7 +387,7 @@ fn face_of<'a>(font: &str, fonts: &'a [FontEntry]) -> Option<&'a FontEntry> {
     fonts
         .iter()
         .find(|e| e.file.eq_ignore_ascii_case(&f) || stem(&e.file) == stem(&f))
-        .or_else(|| fonts.iter().filter(|e| e.family.eq_ignore_ascii_case(&f)).min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular")))
+        .or_else(|| fonts.iter().filter(|e| e.family.eq_ignore_ascii_case(&f)).min_by_key(|e| !is_regular(e)))
 }
 
 fn restore_popup_focus(ctx: &egui::Context, st: &mut State, pass: u64) {
@@ -483,6 +484,22 @@ fn cancel_inner_page(st: &mut State) -> bool {
     }
 }
 
+/// The layer of the dialog's window.
+pub(super) fn window_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Middle, egui::Id::unique(STATE))
+}
+
+/// Chooses style `name` for the dialog about to open, unless edits wait on another.
+pub(super) fn choose(ctx: &egui::Context, doc_uid: u64, name: &str) {
+    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+    reset_for_drawing(&mut st, doc_uid);
+    if st.edit.is_none() {
+        st.selected = name.to_string();
+        st.numbers = NumberBuffers::default();
+    }
+    super::set_temp(ctx, STATE, st);
+}
+
 pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> super::Action {
     let used = in_use(ctx, app);
     let fonts = fonts(ctx);
@@ -568,7 +585,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
 /// The same editor in a native dock. Its draft survives hiding the tab and opening the
 /// fallback dialog; a drawing switch resets it, just as in STYLE.
 pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
-    if app.ui.dialog.as_deref() == Some("textstyle") {
+    if app.ui.dialog.as_deref() == Some("textstyle") || super::dimstyle::edits_text_styles(app, ui.ctx()) {
         ui.label(crate::tl!("Editing text styles in the dialog."));
         return;
     }
@@ -888,6 +905,13 @@ fn main_page(
     }
     ui.separator();
     ui.horizontal(|ui| {
+        // A rename under way has its own OK.
+        if !compact && st.renaming.is_none() && ui.button(crate::tl!("OK")).clicked() {
+            if let Some(e) = st.edit.take() {
+                send(st, saved, e, actions);
+            }
+            perform(d, st, After::Close, actions, open);
+        }
         if ui.add_enabled(st.edit.is_some(), egui::Button::new(crate::tl!("Apply"))).clicked()
             && let Some(e) = st.edit.take()
         {
@@ -1022,6 +1046,7 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
             None if cadcraft_fonts::ttf::available(&v.font) => v.font.clone(),
             None => crate::tf!("{font} (not installed)", font = v.font),
         };
+        let before = v.font.clone();
         let font_name = egui::ComboBox::from_id_salt("textstyle_font_name")
             .selected_text(shown)
             .width(220.0)
@@ -1052,7 +1077,7 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
                             let in_family = || fonts.iter().filter(|e| e.family == *fam);
                             let pick = in_family()
                                 .find(|e| e.style.eq_ignore_ascii_case(want))
-                                .or_else(|| in_family().find(|e| e.style.eq_ignore_ascii_case("Regular")))
+                                .or_else(|| in_family().find(|e| is_regular(e)))
                                 .or_else(|| in_family().next());
                             if let Some(p) = pick {
                                 v.font = p.file.clone();
@@ -1063,6 +1088,10 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
                 });
             });
         font_name.response.labelled_by(font_label.id);
+        if v.font != before {
+            // The next time the list opens it shows every font again.
+            st.font_filter.clear();
+        }
         ui.end_row();
         let style_label = ui.label(crate::tl!("Font Style"));
         ui.label_inputs_by(style_label.id, |ui| match &face {
@@ -1368,6 +1397,9 @@ mod tests {
         for name in ["cadcraft-test-narrow", "CADCRAFT-TEST-NARROW", "cadcraft-test-narrow.ttf", "CADCraft Test Narrow"] {
             assert_eq!(face_of(name, &fonts), fonts.first(), "{name}");
         }
+        // A family's normal face may be called Book, and sorts after its Bold.
+        let face = |style: &str| FontEntry { family: "Booked".into(), style: style.into(), file: format!("{style}.ttf") };
+        assert_eq!(face_of("Booked", &[face("Bold"), face("Book")]), Some(&face("Book")));
         assert!(face_of("cadcraft-test", &fonts).is_none());
         assert!(face_of("cadcraft-test-narrow.SHX", &fonts).is_none());
     }

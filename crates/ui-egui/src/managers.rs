@@ -144,10 +144,10 @@ fn sample_picture(
     id: &'static str,
     key: u64,
     size: egui::Vec2,
+    bg: egui::Color32,
     sample: impl FnOnce() -> Option<cadcraft_engine::Session>,
 ) -> egui::Response {
     let (w, h) = (size.x.max(16.0) as u32, size.y.max(16.0) as u32);
-    let bg = Tokens::get().canvas;
     let key = (key, bg.to_array());
     let slot = egui::Id::unique((id, w, h));
     let cached = ui.data(|m| m.get_temp::<((u64, [u8; 4]), egui::TextureHandle)>(slot)).filter(|(k, _)| *k == key).map(|(_, t)| t);
@@ -163,13 +163,17 @@ fn sample_picture(
     }
 }
 
+/// Points a millimetre of lineweight takes in the sample pictures: the usual 0.25 mm is one point
+/// wide.
+const LINEWEIGHT_SCALE: f32 = 4.0;
+
 /// Model space of `d` fitted into `w` × `h` pixels on `bg`.
 fn draw_model(d: &cadcraft_doc::Drawing, w: u32, h: u32, bg: egui::Color32) -> Option<egui::ColorImage> {
     use cadcraft_engine::render::{self, raster};
-    let list = render::build(d, &cadcraft_doc::Space::Model, &render::Options::default());
+    let list = render::build(d, &cadcraft_doc::Space::Model, &render::Options { lineweights: true, ..Default::default() });
     let view = raster::View::fit(&list.bounds, w, h, 0.06);
     let background = cadcraft_color::Rgb(bg.r(), bg.g(), bg.b());
-    let png = raster::render_png(&list, &view, &raster::RasterOptions { background, ..Default::default() })?;
+    let png = raster::render_png(&list, &view, &raster::RasterOptions { background, px_per_mm: LINEWEIGHT_SCALE, ..Default::default() })?;
     let img = image::load_from_memory(&png).ok()?.to_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
 }
