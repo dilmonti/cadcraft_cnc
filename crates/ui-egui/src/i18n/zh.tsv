@@ -1577,3 +1577,8 @@ menu	View	视图
 
 # QLEADER's Settings command.
 	Leader Settings	引线设置
+
+# G-code export and the milling tool library.
+	Export G-Code...	导出 G 代码...
+	Milling Tools...	铣刀...
+	Milling Tool Library	铣刀库
